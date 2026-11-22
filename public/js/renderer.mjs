@@ -1,6 +1,7 @@
 import {
-  AIRCRAFT_CONFIG,
   BASES,
+  CAMERA_CONFIG,
+  CEILING_Y,
   MAX_X,
   MIN_X,
   MISSILE_FUEL_DISTANCE,
@@ -55,9 +56,9 @@ export class SpriteBattlefieldRenderer {
     this.explosions = [];
     this.smokeTrail = [];
     this.floatingLabels = [];
-    this.camX = BASES.allied.padCenterX + 180;
-    this.camY = 180;
-    this.camZoom = 1.0;
+    this.camX = BASES.allied.padCenterX + CAMERA_CONFIG.lookAheadDirOffset;
+    this.camY = 0;
+    this.camZoom = CAMERA_CONFIG.lowAltZoom;
     this.camLeadX = null;
     this._lastCamX = null;
     this._wasTurning = false;
@@ -142,8 +143,39 @@ export class SpriteBattlefieldRenderer {
     }
   }
 
+  getTargetZoom(altitude = 0, cfg = CAMERA_CONFIG) {
+    const alt = Math.max(0, Number(altitude) || 0);
+    if (alt <= cfg.lowAltThreshold) return cfg.lowAltZoom;
+    const t = Math.min(1, (alt - cfg.lowAltThreshold) / Math.max(1, cfg.zoomTransitionBand));
+    const smooth = t * t * (3 - 2 * t);
+    return cfg.lowAltZoom + (cfg.highAltZoom - cfg.lowAltZoom) * smooth;
+  }
+
+  computeGroundScreenY(h, camY = this.camY, z = this.camZoom, cfg = CAMERA_CONFIG) {
+    const baseGroundY = h * cfg.groundBaseFrac;
+    const gentleShift = Math.max(0, camY - 120) * 0.25 * z;
+    const lowClimbGroundY = Math.min(h - 54, baseGroundY + gentleShift);
+    const followGroundY = h * cfg.topFollowFrac + camY * z;
+    const rawGroundY = Math.max(baseGroundY, lowClimbGroundY, followGroundY);
+    const topCeilingPadPx = Math.min(h * 0.45, Math.max(cfg.ceilingHeadroomPx, h * 0.18));
+    const maxGroundY = Math.max(baseGroundY, CEILING_Y * z + topCeilingPadPx);
+    return Math.min(rawGroundY, maxGroundY);
+  }
+
+  snapCameraToPlayer(focusPlayer) {
+    if (!focusPlayer) return;
+    const cfg = CAMERA_CONFIG;
+    this.camLeadX = (focusPlayer.vx || 0) * cfg.lookAheadVelFactor + (focusPlayer.dir || 1) * cfg.lookAheadDirOffset;
+    this.camX = Math.max(MIN_X + 380, Math.min(MAX_X - 380, focusPlayer.x + this.camLeadX));
+    this.camY = Math.max(0, Math.min(CEILING_Y, focusPlayer.y || 0));
+    this.camZoom = this.getTargetZoom(focusPlayer.y || 0, cfg);
+    this._lastCamX = this.camX;
+    this._wasTurning = (focusPlayer.turnTimer || 0) > 0;
+  }
+
   updateCamera(focusPlayer, dt) {
     if (!focusPlayer || dt <= 0) return;
+    const cfg = CAMERA_CONFIG;
     const isTurning = (focusPlayer.turnTimer || 0) > 0;
 
     if (this.camLeadX == null || this._lastCamX !== this.camX) {
@@ -156,7 +188,7 @@ export class SpriteBattlefieldRenderer {
         this.camLeadX = this.camX - focusPlayer.x;
       }
     } else {
-      const targetLeadX = focusPlayer.vx * 0.42 + focusPlayer.dir * 130;
+      const targetLeadX = focusPlayer.vx * cfg.lookAheadVelFactor + focusPlayer.dir * cfg.lookAheadDirOffset;
       const leadLerp = Math.min(1, dt * 4.5);
       let leadStep = (targetLeadX - this.camLeadX) * leadLerp;
       // Prevent lead pullback from reversing camera direction against actual horizontal motion
@@ -168,7 +200,7 @@ export class SpriteBattlefieldRenderer {
     }
 
     const targetX = Math.max(MIN_X + 380, Math.min(MAX_X - 380, focusPlayer.x + this.camLeadX));
-    const targetY = Math.max(150, Math.min(760, focusPlayer.y + 90));
+    const targetY = Math.max(0, Math.min(CEILING_Y, focusPlayer.y));
 
     if (isTurning) {
       this.camX = targetX;
@@ -177,13 +209,12 @@ export class SpriteBattlefieldRenderer {
       this.camX += (targetX - this.camX) * lerp;
     }
 
-    const lerpY = Math.min(1, dt * 6);
+    const lerpY = Math.min(1, dt * cfg.verticalLerpRate);
     this.camY += (targetY - this.camY) * lerpY;
 
     if (!isTurning) {
-      const speedNorm = Math.min(1, Math.abs(focusPlayer.vx) / Math.max(1, AIRCRAFT_CONFIG.p47.maxSpeed));
-      const targetZoom = focusPlayer.aircraftType === "p47" ? 0.92 - speedNorm * 0.14 : 1.05 - speedNorm * 0.10;
-      this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 3);
+      const targetZoom = this.getTargetZoom(focusPlayer.y, cfg);
+      this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * cfg.zoomLerpRate);
     }
 
     this._lastCamX = this.camX;
@@ -304,8 +335,8 @@ export class SpriteBattlefieldRenderer {
       this.updateCamera(camTarget, dt);
     }
 
-    // Keep ground visible cleanly near lower fifth while climbing
-    const groundScreenY = Math.min(h - 54, Math.max(h * 0.72, h * 0.82 + (this.camY - 150) * 0.35 * this.camZoom));
+    // Track aircraft smoothly up to CEILING_Y while keeping ground anchored low at low altitude
+    const groundScreenY = this.computeGroundScreenY(h, this.camY, this.camZoom);
     this.lastViewW = w;
     this.lastViewH = h;
     this.lastGroundScreenY = groundScreenY;
@@ -317,7 +348,7 @@ export class SpriteBattlefieldRenderer {
     };
 
     const z = this.camZoom;
-    const scaleZ = Math.max(0.76, z);
+    const scaleZ = Math.max(0.45, z);
     const simTime = state.time || 0;
     const seaHorizonY = Math.max(
       h * 0.34,
@@ -338,7 +369,7 @@ export class SpriteBattlefieldRenderer {
     const worldMaxX = state.worldBounds?.maxX ?? MAX_X;
     const markerStep = (worldMaxX - worldMinX) <= 4000 ? 200 : 1000;
     const firstMark = Math.ceil(worldMinX / markerStep) * markerStep;
-    const groundScale = Math.max(0.875, z);
+    const groundScale = z;
     ctx.font = "700 10px ui-monospace, monospace";
     ctx.textAlign = "center";
     for (let wx = firstMark; wx <= worldMaxX; wx += markerStep) {
@@ -854,7 +885,7 @@ export class SpriteBattlefieldRenderer {
     const natH = img.naturalHeight || img.height;
     if (!natW || !natH || targetH <= 0) return;
 
-    const scaleZ = opts.zoom ?? Math.max(0.76, this.camZoom);
+    const scaleZ = opts.zoom ?? Math.max(0.45, this.camZoom);
     const drawW = targetH * (natW / natH);
     if (drawW <= 2) return;
 
@@ -879,8 +910,10 @@ export class SpriteBattlefieldRenderer {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, skyBottom + 2);
 
-    ctx.fillStyle = "#d8c5a0";
-    ctx.fillRect(0, skyBottom, w, h - skyBottom);
+    if (skyBottom < h) {
+      ctx.fillStyle = "#d8c5a0";
+      ctx.fillRect(0, skyBottom, w, h - skyBottom);
+    }
 
     if (typeof ctx.createRadialGradient === "function") {
       const sunX = w * 0.72;
@@ -963,7 +996,7 @@ export class SpriteBattlefieldRenderer {
   drawDistantSea(w, groundScreenY, seaHorizonY, time, scaleZ) {
     const ctx = this.ctx;
     const seaTile = this.landscape.get("sea_horizon_tile");
-    const seaH = Math.max(155, 210 * scaleZ);
+    const seaH = Math.max(115, 210 * scaleZ);
     const seaTopY = seaHorizonY - seaH * 0.30;
 
     if (seaTile) {
@@ -1061,8 +1094,10 @@ export class SpriteBattlefieldRenderer {
 
     ctx.fillStyle = "#dcb679";
     ctx.fillRect(0, groundScreenY - 40 * z, w, 58 * z);
-    ctx.fillStyle = "#6c4829";
-    ctx.fillRect(0, groundScreenY + 18 * z, w, h - groundScreenY);
+    if (groundScreenY + 18 * z < h) {
+      ctx.fillStyle = "#6c4829";
+      ctx.fillRect(0, groundScreenY + 18 * z, w, h - (groundScreenY + 18 * z));
+    }
   }
 
   drawDesertProps(state, w, groundScreenY) {

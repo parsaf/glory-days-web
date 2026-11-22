@@ -13,9 +13,11 @@ import {
   BURST_MAX_TICKS,
   BURST_RECHARGE_DELAY,
   BURST_RECHARGE_RATE,
+  CAMERA_CONFIG,
   CEILING_Y,
   CIVILIAN_KILL_PENALTY,
   DEFAULT_BUNKER_CONFIG,
+  DEFAULT_CAMERA_CONFIG,
   DEFAULT_GROUND_BEHAVIOR_CONFIG,
   DEFAULT_HELI_CONFIG,
   DEFAULT_P47_CONFIG,
@@ -763,6 +765,25 @@ export function updateHeliConfig(patch = {}) {
     AIRCRAFT_CONFIG.heli.missileDamage = AIRCRAFT_CONFIG.heli.secondaryDamage;
   }
   return { ...AIRCRAFT_CONFIG.heli };
+}
+
+export function updateCameraConfig(patch = {}) {
+  if (!patch || typeof patch !== "object") {
+    return { ...CAMERA_CONFIG };
+  }
+  if (patch.reset) {
+    Object.assign(CAMERA_CONFIG, DEFAULT_CAMERA_CONFIG);
+  }
+  for (const [key, rawVal] of Object.entries(patch)) {
+    if (!(key in DEFAULT_CAMERA_CONFIG)) continue;
+    if (typeof DEFAULT_CAMERA_CONFIG[key] === "number") {
+      const num = Number(rawVal);
+      if (Number.isFinite(num)) {
+        CAMERA_CONFIG[key] = num;
+      }
+    }
+  }
+  return { ...CAMERA_CONFIG };
 }
 
 function cloneUnitConfig(cfg) {
@@ -3765,7 +3786,7 @@ function updateHeliEvasion(state, bot, ai, inp, frontlineX, forwardDir) {
     if (ai.evadeDir > 0) inp.right = true;
     else inp.left = true;
   } else if (ai.evadePattern === "climb") {
-    if (bot.y < CEILING_Y - 80) inp.up = true;
+    if (bot.y < CEILING_Y) inp.up = true;
     if (ai.evadeDir > 0) inp.right = true;
     else inp.left = true;
   } else {
@@ -3792,11 +3813,14 @@ function isInAerialBattle(state, bot) {
   const botCenterY = bot.y + 12;
   for (const ep of Object.values(state.players)) {
     if (ep.team === bot.team || !ep.alive || ep.crashing || ep.y <= 15) continue;
-    if (ep.y > 580 && Math.abs(ep.y - bot.y) > 420) continue;
     const dist = Math.hypot(ep.x - bot.x, (ep.y + 22) - botCenterY);
     if (dist <= HELI_BOT_CONFIG.aerialBattleRange) return true;
     const closing = (bot.x - ep.x) * (ep.vx || 0) > 0 && Math.abs(ep.vx || 0) > 60;
     if (dist <= 1050 && closing) return true;
+  }
+  for (const b52 of state.b52s) {
+    if (b52.team === bot.team || !b52.alive || b52.hp <= 0) continue;
+    if (Math.hypot(b52.x - bot.x, b52.y - botCenterY) <= HELI_BOT_CONFIG.aerialBattleRange) return true;
   }
   for (const v2 of state.v2s) {
     if (v2.team === bot.team || !v2.alive || v2.hp <= 0) continue;
@@ -3812,7 +3836,6 @@ function selectAirTarget(state, bot, ai, frontlineX, forwardDir, enemyHqX) {
 
   for (const ep of Object.values(state.players)) {
     if (ep.team === bot.team || !ep.alive || ep.crashing || ep.y <= 15) continue;
-    if (ep.y > 580 && Math.abs(ep.y - bot.y) > 420) continue;
     const dist = Math.hypot(ep.x - bot.x, (ep.y + 22) - botCenterY);
     const horizGap = Math.abs(ep.x - bot.x);
     const behindEnemyFront = (ep.x - frontlineX) * forwardDir;
@@ -3883,7 +3906,6 @@ function selectAirTarget(state, bot, ai, frontlineX, forwardDir, enemyHqX) {
 
   for (const b52 of state.b52s) {
     if (b52.team === bot.team || !b52.alive || b52.hp <= 0) continue;
-    if (Math.abs(b52.y - bot.y) > 450) continue;
     const dist = Math.hypot(b52.x - bot.x, b52.y - botCenterY);
     if (dist > 1050) continue;
     const score = 460 - dist * 0.3 + (ai.engagedAirId === b52.id ? 120 : 0);
@@ -4194,6 +4216,24 @@ function tryFireHeliWeapons(state, bot, inp, focusTarget) {
         vx: v2.vx || 0,
         vy: v2.vy || 0,
         hitHalfH: 22
+      });
+    }
+  }
+
+  for (const b52 of state.b52s) {
+    if (b52.team === bot.team || !b52.alive || b52.hp <= 0) continue;
+    if (focusTarget && focusTarget.id === b52.id) continue;
+    if (Math.abs(b52.x - bot.x) <= 800) {
+      candidates.push({
+        id: b52.id,
+        kind: "b52",
+        isAir: true,
+        isHighValue: true,
+        x: b52.x,
+        centerY: b52.y,
+        vx: b52.vx || 0,
+        vy: 0,
+        hitHalfH: 38
       });
     }
   }
@@ -4545,7 +4585,7 @@ function chooseAirCombatTactic(state, bot, ai, airTarget, inCone, onTail) {
       + (ownMomentum > 120 ? 22 : 0)
       + (inCone ? 26 : 0)
       + (horizDist < 520 && !onTail ? 18 : 0)
-      + (ai.trackedAirY > 420 ? -45 : 0)
+      + (ai.trackedAirY > CEILING_Y - 110 ? -45 : 0)
       + (onTail && horizDist > 260 ? -30 : 0)
       + (prevTactic === "slash_pass" ? -18 : 0)
       + botHash01(bot.id, state.tick, 21) * 30,
@@ -4592,10 +4632,10 @@ function chooseAirCombatTactic(state, bot, ai, airTarget, inCone, onTail) {
   ai.airTactic = best;
   ai.airTacticPhase = "commit";
   ai.airPassDir = toTargetDir;
-  ai.airPassTargetY = clamp(ai.trackedAirY, 80, 380);
+  ai.airPassTargetY = clamp(ai.trackedAirY, 80, CEILING_Y);
   ai.airPassOvershoot = HELI_BOT_CONFIG.airPassThroughDist
     + Math.floor((botHash01(bot.id, state.tick, 31) - 0.5) * 90);
-  ai.airFeintSign = ai.trackedAirY > 240 ? -1 : 1;
+  ai.airFeintSign = ai.trackedAirY > CEILING_Y * 0.45 ? -1 : 1;
   ai.airWeaveSpeed = 2.6 + botHash01(bot.id, state.tick, 32) * 1.4;
   ai.airTacticTicks = best === "feint_pop"
     ? (28 + Math.floor(botHash01(bot.id, state.tick, 33) * 16))
@@ -4621,7 +4661,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
   ai.airTacticTicks -= 1;
 
   const vOpts = { yTolDown: 16, yTolUp: 18 };
-  const maxAirY = airTarget.kind === "v2" ? CEILING_Y - 50 : 520;
+  const maxAirY = CEILING_Y;
 
   if (ai.airTactic === "slash_pass") {
     if (ai.airTacticPhase === "commit") {
@@ -4630,7 +4670,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
         ? clamp(dxToTracked * 0.20, 52, 105)
         : HELI_BOT_CONFIG.airSlashOffsetY;
       const refY = (ai.airPassTargetY || ai.trackedAirY) * 0.5 + ai.trackedAirY * 0.5;
-      const goalY = clamp(refY + slashOffset + ai.aimWanderY * 0.6, 85, 480);
+      const goalY = clamp(refY + slashOffset + ai.aimWanderY * 0.6, 85, maxAirY);
       steerHeliTo(bot, inp, bot.x + ai.airPassDir * 600, goalY, {
         ...vOpts,
         forceDir: ai.airPassDir
@@ -4640,7 +4680,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
         ai.airTacticTicks = Math.min(ai.airTacticTicks, 40);
       }
     } else {
-      const goalY = clamp(ai.trackedAirY + ai.aimWanderY, 75, 480);
+      const goalY = clamp(ai.trackedAirY + ai.aimWanderY, 75, maxAirY);
       steerHeliTo(bot, inp, ai.trackedAirX, goalY, {
         ...vOpts,
         forceDir: -ai.airPassDir
@@ -4657,7 +4697,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
       const goalY = clamp(
         ai.trackedAirY - HELI_BOT_CONFIG.airUndercutOffsetY + ai.aimWanderY * 0.4,
         64,
-        420
+        maxAirY
       );
       steerHeliTo(bot, inp, bot.x + ai.airPassDir * 600, goalY, {
         ...vOpts,
@@ -4668,7 +4708,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
         ai.airTacticTicks = Math.min(ai.airTacticTicks, 40);
       }
     } else {
-      const goalY = clamp(ai.trackedAirY + 15 + ai.aimWanderY, 75, 480);
+      const goalY = clamp(ai.trackedAirY + 15 + ai.aimWanderY, 75, maxAirY);
       steerHeliTo(bot, inp, ai.trackedAirX, goalY, {
         ...vOpts,
         forceDir: -ai.airPassDir
@@ -4681,7 +4721,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
   }
 
   if (ai.airTactic === "feint_pop") {
-    const goalY = clamp(ai.trackedAirY + ai.airFeintSign * 95, 68, 480);
+    const goalY = clamp(ai.trackedAirY + ai.airFeintSign * 95, 68, maxAirY);
     steerHeliTo(bot, inp, ai.trackedAirX, goalY, {
       ...vOpts,
       forceDir: dirToTracked
@@ -4715,7 +4755,7 @@ function executeAirCombat(state, bot, ai, inp, airTarget) {
     ai.airTacticPhase = "commit";
     ai.airPassDir = bot.dir;
     ai.airTacticTicks = Math.max(ai.airTacticTicks, 45);
-    steerHeliTo(bot, inp, bot.x + bot.dir * 600, clamp(ai.trackedAirY + HELI_BOT_CONFIG.airSlashOffsetY, 85, 500), {
+    steerHeliTo(bot, inp, bot.x + bot.dir * 600, clamp(ai.trackedAirY + HELI_BOT_CONFIG.airSlashOffsetY, 85, maxAirY), {
       ...vOpts,
       forceDir: bot.dir
     });
@@ -5021,7 +5061,7 @@ function steerP47Heading(bot, inp, desiredDir) {
 function steerP47Altitude(bot, inp, goalY, opts = {}) {
   const minY = opts.minY ?? P47_BOT_CONFIG.minCombatY;
   const yTol = opts.yTol ?? 18;
-  const targetY = Math.max(minY, goalY);
+  const targetY = clamp(goalY, minY, CEILING_Y);
 
   if (bot.y <= minY + 12 && (bot.vy || 0) < -30) {
     inp.up = true;
@@ -5080,7 +5120,7 @@ function updateP47Evasion(state, bot, ai, inp, frontlineX, forwardDir) {
     else inp.up = true;
   } else {
     steerP47Heading(bot, inp, bot.dir);
-    if (bot.y < CEILING_Y - 120) inp.up = true;
+    if (bot.y < CEILING_Y) inp.up = true;
   }
 
   if (ai.evadeTicks <= 0) {
@@ -5308,7 +5348,7 @@ function chooseP47AirTactic(state, bot, ai, airTarget, inCone, onTail) {
   ai.airPassDir = toTargetDir;
   ai.airPassOvershoot = P47_BOT_CONFIG.airPassThroughDist
     + Math.floor((botHash01(bot.id, state.tick, 54) - 0.5) * 140);
-  ai.airPassOffsetSign = ai.trackedAirY > 300 ? -1 : 1;
+  ai.airPassOffsetSign = ai.trackedAirY > CEILING_Y * 0.5 ? -1 : 1;
   ai.airTacticTicks = 75 + Math.floor(botHash01(bot.id, state.tick, 55) * 55);
 }
 
@@ -5324,7 +5364,7 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
     } else {
       steerP47Heading(bot, inp, desiredDir);
     }
-    const maxAirY = CEILING_Y - 50;
+    const maxAirY = CEILING_Y;
     const goalY = clamp(airTarget.centerY + ai.aimWanderY * 0.5, 110, maxAirY);
     steerP47Altitude(bot, inp, goalY, { minY: 110, yTol: 22 });
     return;
@@ -5346,8 +5386,8 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
       steerP47Heading(bot, inp, ai.airPassDir);
       const dxAhead = (ai.trackedAirX - bot.x) * ai.airPassDir;
       const goalY = (dxAhead >= 200 && dxAhead <= 680)
-        ? clamp(ai.trackedAirY + 22 + ai.aimWanderY * 0.5, P47_BOT_CONFIG.minCombatY + 12, 460)
-        : clamp(Math.max(P47_BOT_CONFIG.airBnZClimbY, ai.trackedAirY + 110), 150, 520);
+        ? clamp(ai.trackedAirY + 22 + ai.aimWanderY * 0.5, P47_BOT_CONFIG.minCombatY + 12, CEILING_Y)
+        : clamp(Math.max(P47_BOT_CONFIG.airBnZClimbY, ai.trackedAirY + 110), 150, CEILING_Y);
       steerP47Altitude(bot, inp, goalY, { minY: P47_BOT_CONFIG.minCombatY + 10, yTol: 18 });
       if ((bot.x - airTarget.x) * ai.airPassDir >= ai.airPassOvershoot) {
         ai.airTacticPhase = "extend";
@@ -5355,7 +5395,7 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
       }
     } else {
       steerP47Heading(bot, inp, -ai.airPassDir);
-      steerP47Altitude(bot, inp, Math.max(P47_BOT_CONFIG.airBnZClimbY, ai.trackedAirY + 95), { minY: 130, yTol: 20 });
+      steerP47Altitude(bot, inp, Math.min(CEILING_Y, Math.max(P47_BOT_CONFIG.airBnZClimbY, ai.trackedAirY + 95)), { minY: 130, yTol: 20 });
       if (bot.dir === -ai.airPassDir && bot.turnTimer === 0) {
         ai.airTacticTicks = 0;
       }
@@ -5369,7 +5409,7 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
       const goalY = clamp(
         ai.trackedAirY + ai.airPassOffsetSign * P47_BOT_CONFIG.airSlashOffsetY + ai.aimWanderY * 0.5,
         P47_BOT_CONFIG.minCombatY + 14,
-        520
+        CEILING_Y
       );
       steerP47Altitude(bot, inp, goalY, { minY: P47_BOT_CONFIG.minCombatY + 12, yTol: 18 });
       if ((bot.x - airTarget.x) * ai.airPassDir >= ai.airPassOvershoot) {
@@ -5378,7 +5418,7 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
       }
     } else {
       steerP47Heading(bot, inp, -ai.airPassDir);
-      steerP47Altitude(bot, inp, clamp(ai.trackedAirY + ai.aimWanderY, 120, 520), { minY: 115, yTol: 20 });
+      steerP47Altitude(bot, inp, clamp(ai.trackedAirY + ai.aimWanderY, 120, CEILING_Y), { minY: 115, yTol: 20 });
       if (bot.dir === -ai.airPassDir && bot.turnTimer === 0) {
         ai.airTacticTicks = 0;
       }
@@ -5398,7 +5438,7 @@ function executeP47AirCombat(state, bot, ai, inp, airTarget, front) {
       steerP47Heading(bot, inp, bot.dir);
     }
   }
-  const goalY = clamp(ai.trackedAirY + ai.aimWanderY, 110, 620);
+  const goalY = clamp(ai.trackedAirY + ai.aimWanderY, 110, CEILING_Y);
   steerP47Altitude(bot, inp, goalY, { minY: P47_BOT_CONFIG.minCombatY + 12, yTol: 20 });
 }
 

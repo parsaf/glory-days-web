@@ -2,6 +2,7 @@ import {
   BASES,
   BURST_MAX_TICKS,
   BURST_RECHARGE_DELAY,
+  CEILING_Y,
   MAX_X,
   MIN_X,
   REQUISITION_MENU,
@@ -314,7 +315,7 @@ export class TacticalHud {
     }
   }
 
-  update(state, localPlayerId, camX, b52Aiming = null, audioEnabled = true, roomsList = []) {
+  update(state, localPlayerId, camX, b52Aiming = null, audioEnabled = true, roomsList = [], camView = null) {
     this.updateLobby(state, localPlayerId, roomsList);
     const p = state.players[localPlayerId];
     this.elAlliedHq.style.width = `${(state.hqs.allied.hp / state.hqs.allied.maxHp) * 100}%`;
@@ -518,7 +519,7 @@ export class TacticalHud {
       }
     }
 
-    this.drawRadar(state, localPlayerId, camX, b52Aiming);
+    this.drawRadar(state, localPlayerId, camX, b52Aiming, camView);
   }
 
   renderPips(container, current, max, cls) {
@@ -529,7 +530,7 @@ export class TacticalHud {
     container.innerHTML = html;
   }
 
-  drawRadar(state, localPlayerId, camX, b52Aiming = null) {
+  drawRadar(state, localPlayerId, camX, b52Aiming = null, camView = null) {
     const rect = this.radar.getBoundingClientRect();
     const w = Math.max(200, Math.floor(rect.width));
     const h = 104;
@@ -541,7 +542,7 @@ export class TacticalHud {
     ctx.clearRect(0, 0, w, h);
 
     const toRx = (wx) => ((wx - MIN_X) / WORLD_WIDTH) * w;
-    const toRy = (wy) => h - 14 - (wy / 1200) * (h - 24);
+    const toRy = (wy) => h - 14 - (wy / CEILING_Y) * (h - 24);
 
     // Ground & Bases
     ctx.fillStyle = "#1e293b";
@@ -643,9 +644,15 @@ export class TacticalHud {
 
     // Camera Viewport Indicator
     const camRx = toRx(camX);
-    const viewW = (1400 / WORLD_WIDTH) * w;
+    const viewW = ((camView?.widthWorld || 1400) / WORLD_WIDTH) * w;
     ctx.strokeStyle = "rgba(248, 250, 252, 0.45)";
     ctx.lineWidth = 1;
-    ctx.strokeRect(camRx - viewW * 0.5, 4, viewW, h - 8);
+    if (camView && Number.isFinite(camView.minY) && Number.isFinite(camView.maxY)) {
+      const topY = Math.max(2, toRy(Math.min(CEILING_Y, camView.maxY)));
+      const botY = Math.min(h - 4, toRy(Math.max(0, camView.minY)));
+      ctx.strokeRect(camRx - viewW * 0.5, topY, viewW, Math.max(8, botY - topY));
+    } else {
+      ctx.strokeRect(camRx - viewW * 0.5, 4, viewW, h - 8);
+    }
   }
 }

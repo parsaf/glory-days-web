@@ -5,7 +5,7 @@ export const WORLD_WIDTH = 12000;
 export const MIN_X = -6000;
 export const MAX_X = 6000;
 export const GROUND_Y = 0;
-export const CEILING_Y = 1200;
+export const CEILING_Y = 660;
 
 // P-47 straight missile fuel distance: exact 1/3 of map width
 export const MISSILE_FUEL_DISTANCE = WORLD_WIDTH / 3; // 4000m
@@ -140,6 +140,23 @@ export const AIRCRAFT_CONFIG = {
 
 export const DEFAULT_HELI_CONFIG = Object.freeze({ ...AIRCRAFT_CONFIG.heli });
 export const DEFAULT_P47_CONFIG = Object.freeze({ ...AIRCRAFT_CONFIG.p47 });
+
+// Shared Camera Framing & Elevation FOV (identical for Chopper & P-47)
+export const CAMERA_CONFIG = {
+  lowAltZoom: 1.08,
+  highAltZoom: 0.65,
+  lowAltThreshold: 220,
+  zoomTransitionBand: 160,
+  zoomLerpRate: 2.6,
+  groundBaseFrac: 0.82,
+  topFollowFrac: 0.28,
+  ceilingHeadroomPx: 105,
+  verticalLerpRate: 7.0,
+  lookAheadVelFactor: 0.42,
+  lookAheadDirOffset: 130
+};
+
+export const DEFAULT_CAMERA_CONFIG = Object.freeze({ ...CAMERA_CONFIG });
 
 export const HELI_BOT_CONFIG = {
   // Air combat & pursuit
@@ -380,6 +397,25 @@ export const P47_TUNING_SCHEMA = [
   }
 ];
 
+export const CAMERA_TUNING_SCHEMA = [
+  {
+    group: "Shared Camera & Elevation FOV (Chopper + P-47)",
+    items: [
+      { key: "lowAltZoom", label: "Low-Alt Close Support Zoom", min: 0.80, max: 1.45, step: 0.02, unit: "×", desc: "Camera zoom while flying low in the bottom elevation band (slightly closer for aiming/CAS)." },
+      { key: "highAltZoom", label: "High-Alt Wide FOV Zoom", min: 0.45, max: 1.10, step: 0.02, unit: "×", desc: "Camera zoom when climbing above the threshold for wide map & threat visibility." },
+      { key: "lowAltThreshold", label: "Low/High Transition Alt", min: 80, max: 520, step: 10, unit: "m", desc: "Elevation threshold (bottom ~1/3 at 220m of 660m ceiling) above which camera begins zooming out." },
+      { key: "zoomTransitionBand", label: "Zoom Transition Band", min: 40, max: 400, step: 10, unit: "m", desc: "Vertical altitude span over which zoom smoothly interpolates from low to high." },
+      { key: "zoomLerpRate", label: "Zoom Response Rate", min: 0.5, max: 10.0, step: 0.2, unit: "1/s", desc: "How quickly camera zoom settles toward the target altitude zoom." },
+      { key: "groundBaseFrac", label: "Ground Baseline Height", min: 0.65, max: 0.92, step: 0.01, unit: "×H", desc: "Resting ground screen position fraction from top of canvas at low altitude." },
+      { key: "topFollowFrac", label: "High-Alt Player Screen Pos", min: 0.16, max: 0.50, step: 0.02, unit: "×H", desc: "Target fraction from top of canvas where high-climbing aircraft are framed." },
+      { key: "ceilingHeadroomPx", label: "Ceiling Top Headroom", min: 60, max: 220, step: 5, unit: "px", desc: "Minimum sky headroom reserved above CEILING_Y (and B-52 bombers) at max altitude." },
+      { key: "verticalLerpRate", label: "Vertical Tracking Rate", min: 2.0, max: 15.0, step: 0.5, unit: "1/s", desc: "Vertical camera follow responsiveness during climbs and dives." },
+      { key: "lookAheadVelFactor", label: "Velocity Look-Ahead", min: 0.0, max: 0.8, step: 0.02, unit: "s", desc: "Horizontal lead time ahead of aircraft velocity." },
+      { key: "lookAheadDirOffset", label: "Nose Facing Offset", min: 0, max: 280, step: 10, unit: "m", desc: "Static horizontal camera offset in the direction the aircraft faces." }
+    ]
+  }
+];
+
 // Canonical Section 9 Render Pixel Heights at 1.0x Camera Zoom
 export const RENDER_HEIGHTS = {
   infantry: 22,
@@ -576,7 +612,7 @@ export const STRATEGIC_CONFIG = {
     cost: 750,
     hp: 900,
     maxHp: 900,
-    altitude: 1020,
+    altitude: 560,
     speed: 340,
     stripWidth: 1500,
     bombCount: 24,

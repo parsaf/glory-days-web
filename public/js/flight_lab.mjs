@@ -1,21 +1,28 @@
 import {
   AIRCRAFT_CONFIG,
   BURST_MAX_TICKS,
+  CAMERA_CONFIG,
+  CAMERA_TUNING_SCHEMA,
+  CEILING_Y,
+  DEFAULT_CAMERA_CONFIG,
   DEFAULT_HELI_CONFIG,
   DEFAULT_P47_CONFIG,
   DEFENSE_CONFIG,
   DT,
   HELI_TUNING_SCHEMA,
-  P47_TUNING_SCHEMA
+  P47_TUNING_SCHEMA,
+  STRATEGIC_CONFIG
 } from "../../shared/constants.mjs";
 import {
   addPlayer,
   createInitialState,
   handlePlayerUtility,
   isOnFriendlyPad,
+  spawnGroundUnit,
   spawnPlayerHeliTest,
   spawnPlayerP47Test,
   stepSimulation,
+  updateCameraConfig,
   updateCrashSlide,
   updateHeli,
   updateHeliConfig,
@@ -27,6 +34,7 @@ import { SpriteBattlefieldRenderer } from "./renderer.mjs";
 
 const P47_STORAGE_KEY = "glory_days_p47_config_v2";
 const HELI_STORAGE_KEY = "glory_days_heli_config_v1";
+const CAMERA_STORAGE_KEY = "glory_days_camera_config_v2";
 const PLAYER_ID = "lab_pilot";
 
 function clamp(v, lo, hi) {
@@ -40,12 +48,14 @@ renderer.showUnitHealthBars = true;
 renderer.showHealthText = true;
 renderer.colorHealthBarsByHp = true;
 
-// Restore saved lab parameters for both aircraft if present
+// Restore saved lab parameters for both aircraft & shared camera if present
 try {
   const savedP47 = localStorage.getItem(P47_STORAGE_KEY);
   if (savedP47) updateP47Config(JSON.parse(savedP47));
   const savedHeli = localStorage.getItem(HELI_STORAGE_KEY);
   if (savedHeli) updateHeliConfig(JSON.parse(savedHeli));
+  const savedCamera = localStorage.getItem(CAMERA_STORAGE_KEY);
+  if (savedCamera) updateCameraConfig(JSON.parse(savedCamera));
 } catch {
   // Ignore invalid local storage
 }
@@ -133,6 +143,7 @@ const elHeliTelVxVy = document.getElementById("heli-tel-vxvy");
 const elHeliTelAlt = document.getElementById("heli-tel-alt");
 
 const controls = new Map();
+const cameraControls = new Map();
 
 function getActiveSchema(aircraft = activeAircraft) {
   return aircraft === "heli" ? HELI_TUNING_SCHEMA : P47_TUNING_SCHEMA;
@@ -178,6 +189,30 @@ function syncWsConfig(patch, persist = false, aircraft = activeAircraft) {
   }
 }
 
+function collectCleanCameraConfig() {
+  const out = {};
+  for (const group of CAMERA_TUNING_SCHEMA) {
+    for (const item of group.items) {
+      out[item.key] = CAMERA_CONFIG[item.key];
+    }
+  }
+  return out;
+}
+
+function saveCameraConfigLocally() {
+  try {
+    localStorage.setItem(CAMERA_STORAGE_KEY, JSON.stringify(collectCleanCameraConfig()));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function syncWsCameraConfig(patch, persist = false) {
+  if (wsConnected && ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "updateCameraConfig", patch, persist }));
+  }
+}
+
 function clearTransientWorld() {
   state.units = [];
   state.targets = [];
@@ -211,7 +246,43 @@ function startScenario(mode, snapCamera = true) {
 
   clearTransientWorld();
 
-  if (activeAircraft === "heli") {
+  if (mode === "high_alt") {
+    elAutoThrottle.checked = true;
+    if (activeAircraft === "heli") {
+      spawnPlayerHeliTest(state, PLAYER_ID, "hover");
+    } else {
+      spawnPlayerP47Test(state, PLAYER_ID, "air");
+    }
+    const p = state.players[PLAYER_ID];
+    if (p) {
+      p.x = -1200;
+      p.y = 180;
+    }
+    const bCfg = STRATEGIC_CONFIG.b52_raid;
+    state.b52s.push({
+      id: `b52_lab_${state.nextEntityId++}`,
+      team: "enemy",
+      ownerId: "lab_enemy",
+      x: -400,
+      y: bCfg.altitude,
+      vx: 180,
+      dir: 1,
+      hp: bCfg.hp,
+      maxHp: bCfg.maxHp,
+      targetX: 0,
+      stripWidth: bCfg.stripWidth,
+      bombsTotal: 0,
+      bombsDropped: 0,
+      alive: true
+    });
+    for (const [kind, tx] of [["aa_truck", -700], ["mbt", -350]]) {
+      const u = spawnGroundUnit(state, "enemy", kind, tx);
+      if (u) {
+        u.holdPosition = true;
+        u.passiveDummy = true;
+      }
+    }
+  } else if (activeAircraft === "heli") {
     elAutoThrottle.checked = mode === "weapons";
     spawnPlayerHeliTest(state, PLAYER_ID, mode);
   } else {
@@ -222,13 +293,12 @@ function startScenario(mode, snapCamera = true) {
   }
 
   if (snapCamera) {
-    const p = state.players[PLAYER_ID];
-    renderer.camX = p.x + p.dir * 130;
-    renderer.camY = Math.max(150, p.y + 90);
+    renderer.snapCameraToPlayer(state.players[PLAYER_ID]);
   }
 }
 
 function selectAircraft(aircraftType) {
+  const prevScenario = activeScenario;
   activeAircraft = aircraftType === "heli" ? "heli" : "p47";
   try {
     const u = new URL(window.location.href);
@@ -257,7 +327,8 @@ function selectAircraft(aircraftType) {
     : "Maintain full Stage 1 throttle hands-free at cruise/max speed";
 
   buildControls();
-  startScenario(isHeli ? "hover" : "stall", true);
+  const nextScenario = prevScenario === "high_alt" ? "high_alt" : (isHeli ? "hover" : "stall");
+  startScenario(nextScenario, true);
 }
 
 function computeStageLift(p, cfg = AIRCRAFT_CONFIG.p47) {
@@ -379,10 +450,8 @@ function adaptLiveAircraftToParam(key, val) {
   else adaptLiveP47ToParam(key, val);
 }
 
-function applyExternalConfig(cfgObj, aircraft = activeAircraft) {
-  updateActiveConfig(cfgObj, aircraft);
-  const cfg = getActiveConfig(aircraft);
-  for (const [key, entry] of controls.entries()) {
+function syncControlMap(map, cfg) {
+  for (const [key, entry] of map.entries()) {
     const val = cfg[key];
     if (typeof val !== "number") continue;
     entry.range.value = String(clamp(val, entry.item.min, entry.item.max));
@@ -390,12 +459,110 @@ function applyExternalConfig(cfgObj, aircraft = activeAircraft) {
       entry.num.value = String(val);
     }
   }
+}
+
+function applyExternalConfig(cfgObj, aircraft = activeAircraft) {
+  updateActiveConfig(cfgObj, aircraft);
+  syncControlMap(controls, getActiveConfig(aircraft));
   saveConfigLocally(aircraft);
+}
+
+function applyExternalCameraConfig(cfgObj) {
+  updateCameraConfig(cfgObj);
+  syncControlMap(cameraControls, CAMERA_CONFIG);
+  saveCameraConfigLocally();
+}
+
+function renderSchemaGroup(group, defaults, cfg, targetMap, onParamChange, headerEl = null) {
+  const section = document.createElement("details");
+  section.className = "tuner-group";
+  section.open = true;
+
+  const summary = document.createElement("summary");
+  summary.textContent = group.group;
+  section.appendChild(summary);
+
+  const list = document.createElement("div");
+  list.className = "tuner-list";
+  if (headerEl) list.appendChild(headerEl);
+
+  for (const item of group.items) {
+    const row = document.createElement("div");
+    row.className = "tuner-row";
+
+    const labelWrap = document.createElement("div");
+    labelWrap.className = "tuner-label-wrap";
+
+    const label = document.createElement("span");
+    label.className = "tuner-label";
+    label.textContent = item.label;
+
+    const badges = document.createElement("div");
+    badges.className = "tuner-badges";
+    badges.innerHTML = `<span class="tuner-def">def:${defaults[item.key]}</span><span class="tuner-unit">${item.unit}</span>`;
+
+    labelWrap.appendChild(label);
+    labelWrap.appendChild(badges);
+
+    const inputsWrap = document.createElement("div");
+    inputsWrap.className = "tuner-inputs";
+
+    const range = document.createElement("input");
+    range.type = "range";
+    range.min = String(item.min);
+    range.max = String(item.max);
+    range.step = String(item.step);
+    range.value = String(cfg[item.key]);
+    range.tabIndex = -1;
+
+    const num = document.createElement("input");
+    num.type = "number";
+    num.min = String(item.min);
+    num.max = String(item.max);
+    num.step = String(item.step);
+    num.value = String(cfg[item.key]);
+    num.className = "tuner-num";
+
+    const handleUpdate = (raw, fromNumInput = false) => {
+      const val = Number(raw);
+      if (!Number.isFinite(val)) return;
+      range.value = String(clamp(val, item.min, item.max));
+      if (!fromNumInput && document.activeElement !== num) num.value = String(val);
+      onParamChange(item.key, val);
+    };
+
+    range.addEventListener("input", () => handleUpdate(range.value));
+    range.addEventListener("change", () => range.blur());
+
+    num.addEventListener("input", () => handleUpdate(num.value, true));
+    num.addEventListener("change", () => {
+      handleUpdate(num.value);
+      num.blur();
+    });
+
+    inputsWrap.appendChild(range);
+    inputsWrap.appendChild(num);
+
+    const desc = document.createElement("div");
+    desc.className = "tuner-desc";
+    desc.textContent = item.desc;
+
+    row.appendChild(labelWrap);
+    row.appendChild(inputsWrap);
+    row.appendChild(desc);
+    list.appendChild(row);
+
+    targetMap.set(item.key, { range, num, item });
+  }
+
+  section.appendChild(list);
+  elGroups.appendChild(section);
 }
 
 function buildControls() {
   elGroups.innerHTML = "";
   controls.clear();
+  cameraControls.clear();
 
   const schema = getActiveSchema();
   const defaults = getActiveDefaults();
@@ -403,102 +570,59 @@ function buildControls() {
   const craftLabel = activeAircraft === "heli" ? "CHOPPER" : "P-47";
 
   for (const group of schema) {
-    const section = document.createElement("details");
-    section.className = "tuner-group";
-    section.open = true;
-
-    const summary = document.createElement("summary");
-    summary.textContent = group.group;
-    section.appendChild(summary);
-
-    const list = document.createElement("div");
-    list.className = "tuner-list";
-
-    for (const item of group.items) {
-      const row = document.createElement("div");
-      row.className = "tuner-row";
-
-      const labelWrap = document.createElement("div");
-      labelWrap.className = "tuner-label-wrap";
-
-      const label = document.createElement("span");
-      label.className = "tuner-label";
-      label.textContent = item.label;
-
-      const badges = document.createElement("div");
-      badges.className = "tuner-badges";
-      badges.innerHTML = `<span class="tuner-def">def:${defaults[item.key]}</span><span class="tuner-unit">${item.unit}</span>`;
-
-      labelWrap.appendChild(label);
-      labelWrap.appendChild(badges);
-
-      const inputsWrap = document.createElement("div");
-      inputsWrap.className = "tuner-inputs";
-
-      const range = document.createElement("input");
-      range.type = "range";
-      range.min = String(item.min);
-      range.max = String(item.max);
-      range.step = String(item.step);
-      range.value = String(cfg[item.key]);
-      range.tabIndex = -1;
-
-      const num = document.createElement("input");
-      num.type = "number";
-      num.min = String(item.min);
-      num.max = String(item.max);
-      num.step = String(item.step);
-      num.value = String(cfg[item.key]);
-      num.className = "tuner-num";
-
-      const handleUpdate = (raw) => {
-        const val = Number(raw);
-        if (!Number.isFinite(val)) return;
-        updateActiveConfig({ [item.key]: val });
-        range.value = String(clamp(val, item.min, item.max));
-        if (document.activeElement !== num) num.value = String(val);
-        adaptLiveAircraftToParam(item.key, val);
-        saveConfigLocally();
-        syncWsConfig({ [item.key]: val });
-      };
-
-      range.addEventListener("input", () => handleUpdate(range.value));
-      range.addEventListener("change", () => range.blur());
-
-      num.addEventListener("input", () => {
-        const val = Number(num.value);
-        if (!Number.isFinite(val)) return;
-        range.value = String(clamp(val, item.min, item.max));
-        updateActiveConfig({ [item.key]: val });
-        adaptLiveAircraftToParam(item.key, val);
-        saveConfigLocally();
-        syncWsConfig({ [item.key]: val });
-      });
-      num.addEventListener("change", () => {
-        handleUpdate(num.value);
-        num.blur();
-      });
-
-      inputsWrap.appendChild(range);
-      inputsWrap.appendChild(num);
-
-      const desc = document.createElement("div");
-      desc.className = "tuner-desc";
-      desc.textContent = item.desc;
-
-      row.appendChild(labelWrap);
-      row.appendChild(inputsWrap);
-      row.appendChild(desc);
-      list.appendChild(row);
-
-      controls.set(item.key, { range, num, item });
-    }
-
-    section.appendChild(list);
-    elGroups.appendChild(section);
+    renderSchemaGroup(group, defaults, cfg, controls, (key, val) => {
+      updateActiveConfig({ [key]: val });
+      adaptLiveAircraftToParam(key, val);
+      saveConfigLocally();
+      syncWsConfig({ [key]: val });
+    });
   }
+
+  for (const camGroup of CAMERA_TUNING_SCHEMA) {
+    const camActions = document.createElement("div");
+    camActions.className = "cam-group-actions";
+
+    const resetCamBtn = document.createElement("button");
+    resetCamBtn.type = "button";
+    resetCamBtn.className = "cam-mini-btn";
+    resetCamBtn.textContent = "Reset Camera";
+    resetCamBtn.addEventListener("click", (e) => {
+      const resetCfg = updateCameraConfig({ reset: true });
+      applyExternalCameraConfig(resetCfg);
+      syncWsCameraConfig({ reset: true });
+      renderer.snapCameraToPlayer(state.players[PLAYER_ID]);
+      e.currentTarget.blur();
+    });
+
+    const copyCamBtn = document.createElement("button");
+    copyCamBtn.type = "button";
+    copyCamBtn.className = "cam-mini-btn";
+    copyCamBtn.textContent = "Copy Camera JSON";
+    copyCamBtn.addEventListener("click", async (e) => {
+      const json = JSON.stringify(collectCleanCameraConfig(), null, 2);
+      try {
+        await navigator.clipboard.writeText(json);
+        copyCamBtn.textContent = "Copied!";
+      } catch {
+        window.prompt("Copy shared camera config JSON:", json);
+      }
+      setTimeout(() => { copyCamBtn.textContent = "Copy Camera JSON"; }, 1200);
+      e.currentTarget.blur();
+    });
+
+    camActions.appendChild(resetCamBtn);
+    camActions.appendChild(copyCamBtn);
+
+    renderSchemaGroup(camGroup, DEFAULT_CAMERA_CONFIG, CAMERA_CONFIG, cameraControls, (key, val) => {
+      updateCameraConfig({ [key]: val });
+      saveCameraConfigLocally();
+      syncWsCameraConfig({ [key]: val });
+      renderer.snapCameraToPlayer(state.players[PLAYER_ID]);
+    }, camActions);
+  }
+
   if (elParamCount) {
-    elParamCount.textContent = `${craftLabel} • ${controls.size} PARAMETERS`;
+    elParamCount.textContent = `${craftLabel} • ${controls.size} + ${cameraControls.size} CAM PARAMS`;
   }
 }
 
@@ -525,7 +649,10 @@ document.getElementById("lab-reset-btn").addEventListener("click", (e) => {
   const cfg = updateActiveConfig({ reset: true });
   applyExternalConfig(cfg);
   syncWsConfig({ reset: true });
-  startScenario(activeScenario, false);
+  const camCfg = updateCameraConfig({ reset: true });
+  applyExternalCameraConfig(camCfg);
+  syncWsCameraConfig({ reset: true });
+  startScenario(activeScenario, true);
   e.currentTarget.blur();
 });
 
@@ -533,6 +660,8 @@ const elSaveBtn = document.getElementById("lab-save-btn");
 elSaveBtn.addEventListener("click", () => {
   saveConfigLocally();
   syncWsConfig(collectCleanConfig(), true);
+  saveCameraConfigLocally();
+  syncWsCameraConfig(collectCleanCameraConfig(), true);
   elSaveBtn.textContent = "Saved!";
   setTimeout(() => { elSaveBtn.textContent = "Save Config"; }, 1200);
   elSaveBtn.blur();
@@ -871,8 +1000,76 @@ function renderHeliPhysicsOverlay(ctx, player, baseSnap) {
   ctx.restore();
 }
 
+function renderCameraElevationGuides(ctx, player) {
+  const w = renderer.lastViewW || canvas.clientWidth;
+  const h = renderer.lastViewH || canvas.clientHeight;
+  const groundScreenY = renderer.lastGroundScreenY;
+  if (!w || !h || !groundScreenY) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const drawElevLine = (worldY, stroke, textColor, label) => {
+    const pt = renderer.worldToScreen(player.x, worldY, w, groundScreenY);
+    if (pt.sy < 0 || pt.sy > h) return;
+    ctx.save();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(0, pt.sy);
+    ctx.lineTo(w, pt.sy);
+    ctx.stroke();
+    ctx.fillStyle = textColor;
+    ctx.font = "700 10px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(label, 14, Math.max(14, pt.sy - 5));
+    ctx.restore();
+  };
+
+  drawElevLine(
+    CAMERA_CONFIG.lowAltThreshold,
+    "rgba(56, 189, 248, 0.35)",
+    "rgba(186, 230, 253, 0.9)",
+    `LOW / HIGH CAM LINE (${CAMERA_CONFIG.lowAltThreshold}m)`
+  );
+  drawElevLine(
+    CEILING_Y,
+    "rgba(248, 113, 113, 0.45)",
+    "rgba(254, 202, 202, 0.9)",
+    `CEILING (${CEILING_Y}m)`
+  );
+
+  const zSafe = Math.max(0.2, renderer.camZoom);
+  const minVisY = Math.round((groundScreenY - h) / zSafe);
+  const maxVisY = Math.round(groundScreenY / zSafe);
+  const zone = player.y <= CAMERA_CONFIG.lowAltThreshold
+    ? "LOW"
+    : player.y >= CAMERA_CONFIG.lowAltThreshold + CAMERA_CONFIG.zoomTransitionBand
+      ? "HIGH"
+      : "TRANSITION";
+  const badgeText = `CAM ZOOM: ${renderer.camZoom.toFixed(2)}× (${zone}) • VIEW Y: [${minVisY}..${maxVisY}m]`;
+  ctx.font = "700 10px ui-monospace, monospace";
+  const tw = ctx.measureText(badgeText).width;
+  const bw = tw + 16;
+  const bx = w - bw - 12;
+  const by = 44;
+  ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.fillRect(bx, by, bw, 22);
+  ctx.strokeRect(bx, by, bw, 22);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.textAlign = "right";
+  ctx.fillText(badgeText, w - 20, by + 14.5);
+
+  ctx.restore();
+}
+
 function renderPhysicsOverlay(ctx, player, baseSnap) {
   if (!elShowOverlay.checked || !player || !player.alive) return;
+  renderCameraElevationGuides(ctx, player);
   if (activeAircraft === "heli") {
     renderHeliPhysicsOverlay(ctx, player, baseSnap);
     return;
@@ -1215,7 +1412,7 @@ function handleAutoLoop(player, dt) {
   }
 
   if (activeScenario === "cruise" || activeScenario === "runway") return;
-  if (activeScenario === "weapons") {
+  if (activeScenario === "high_alt" || activeScenario === "weapons") {
     if (!player.alive) {
       loopCooldown += dt;
       if (loopCooldown >= 0.75) {
@@ -1267,6 +1464,15 @@ function loop(now) {
       }
       const effectiveInput = buildEffectiveInput(player, baseSnap);
       stepSimulation(state, { [PLAYER_ID]: effectiveInput });
+      if (activeScenario === "high_alt" && player) {
+        for (const b52 of state.b52s) {
+          if (b52.x > 5600 || b52.x - player.x > 1500) {
+            b52.x = Math.max(-5200, Math.min(5200, player.x - 900));
+          } else if (b52.x < -5600 || player.x - b52.x > 1500) {
+            b52.x = Math.max(-5200, Math.min(5200, player.x + 900));
+          }
+        }
+      }
       if (state.events.length) renderer.ingestEvents(state.events);
       handleAutoLoop(player, DT);
       accumulator -= DT;

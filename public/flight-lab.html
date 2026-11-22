@@ -477,6 +477,23 @@
     }
     .tuner-num:focus { outline: none; border-color: var(--accent); }
     .tuner-desc { font-size: 10px; line-height: 1.25; color: #94a3b8; }
+    .cam-group-actions {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .cam-mini-btn {
+      flex: 1 1 0;
+      background: #0f172a;
+      color: #cbd5e1;
+      border: 1px solid #475569;
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .cam-mini-btn:hover { background: #1e293b; color: #f8fafc; border-color: var(--accent); }
   </style>
 </head>
 <body>
@@ -527,6 +544,7 @@
           <button class="scen-btn" data-aircraft="p47" data-scenario="bounce" type="button">Bounce Impact</button>
           <button class="scen-btn" data-aircraft="p47" data-scenario="crash" type="button">Crash Slide</button>
           <button class="scen-btn" data-aircraft="p47" data-scenario="runway" type="button">Runway Takeoff</button>
+          <button class="scen-btn" data-aircraft="p47" data-scenario="high_alt" type="button">High Alt &amp; B-52</button>
         </div>
 
         <div id="scenarios-heli" class="topbar-left" style="display:none;">
@@ -537,6 +555,7 @@
           <button class="scen-btn" data-aircraft="heli" data-scenario="rescue" type="button">Civilian Rescue</button>
           <button class="scen-btn" data-aircraft="heli" data-scenario="hard_landing" type="button">Hard Landing / Crash</button>
           <button class="scen-btn" data-aircraft="heli" data-scenario="helipad" type="button">Helipad Takeoff</button>
+          <button class="scen-btn" data-aircraft="heli" data-scenario="high_alt" type="button">High Alt &amp; B-52</button>
         </div>
 
         <div class="topbar-right">

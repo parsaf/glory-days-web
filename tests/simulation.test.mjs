@@ -15,8 +15,12 @@ import {
   BURST_FIRE_INTERVAL,
   BURST_MAX_TICKS,
   BURST_RECHARGE_DELAY,
+  CAMERA_CONFIG,
+  CAMERA_TUNING_SCHEMA,
+  CEILING_Y,
   CIVILIAN_KILL_PENALTY,
   DEFAULT_BUNKER_CONFIG,
+  DEFAULT_CAMERA_CONFIG,
   DEFAULT_GROUND_BEHAVIOR_CONFIG,
   DEFAULT_HELI_CONFIG,
   DEFAULT_P47_CONFIG,
@@ -30,6 +34,7 @@ import {
   HELI_TUNING_SCHEMA,
   MISSILE_FUEL_DISTANCE,
   P47_TUNING_SCHEMA,
+  RENDER_HEIGHTS,
   SLOW_FIRE_INTERVAL,
   SPECIAL_WEAPON_CIV_GOAL_BASE,
   SPECIAL_WEAPON_CIV_GOAL_MULTI_HELI,
@@ -65,6 +70,7 @@ import {
   stepSimulation,
   swapPlayerAircraft,
   syncBotPlayers,
+  updateCameraConfig,
   updateGroundConfig,
   updateHeli,
   updateHeliConfig,
@@ -334,7 +340,7 @@ test("P-47 speed reaches maxSpeed on throttle, drops to cruiseSpeed off-throttle
   const state = createInitialState({ includePracticeTargets: false });
   const player = addPlayer(state, "p1", "allied", "p47");
   player.x = -2000;
-  player.y = 850;
+  player.y = 450;
   player.speed = cfg.cruiseSpeed;
   player.vx = cfg.cruiseSpeed;
   player.dir = 1;
@@ -375,7 +381,7 @@ test("P-47 speed reaches maxSpeed on throttle, drops to cruiseSpeed off-throttle
     player.dir = 1;
     player.speed = testSpeed;
     player.vx = testSpeed;
-    player.y = 900;
+    player.y = 450;
     player.pitch = 0;
     player.throttleOffTime = 0;
     player.stallTime = 0;
@@ -2964,7 +2970,7 @@ test("P-47 Bot AI: intercepts high-altitude B-52, shifts to air combat with fron
 
   const p47 = addPlayer(s1, "bot_allied_2", "allied", "p47", { isBot: true });
   p47.x = -600;
-  p47.y = 650;
+  p47.y = 300;
   p47.vx = 420;
   p47.speed = 420;
   p47.dir = 1;
@@ -2976,7 +2982,7 @@ test("P-47 Bot AI: intercepts high-altitude B-52, shifts to air combat with fron
     if (s1.events.some((e) => e.type === "primary_fired" && e.playerId === p47.id)) b52Shots += 1;
   }
   assert.equal(p47.botAi?.mode, "air_combat", "P-47 shifts into air_combat to intercept enemy B-52");
-  assert.ok(p47.y > 750, `Expected P-47 to climb toward B-52 altitude (y=${p47.y.toFixed(1)})`);
+  assert.ok(p47.y > 460, `Expected P-47 to climb toward B-52 altitude (y=${p47.y.toFixed(1)})`);
   assert.ok(b52Shots > 0 || b52.hp < b52.maxHp, "P-47 fires on enemy B-52");
 
   // 2. Frontline leash on healthy distant enemy vs <= 20% HP pursuit when close
@@ -3980,4 +3986,302 @@ test("Renderer camera tracks actual motion during braking/turnaround and keeps g
       `Ground strip tile must align to world grid at zoom ${z} (offset=${distFromBoundary})`
     );
   }
+});
+
+test("Shared elevation-based camera gives identical zoom/framing across Chopper and P-47 and keeps base swap seamless", () => {
+  updateCameraConfig({ reset: true });
+  try {
+    const createMockRenderer = () => new SpriteBattlefieldRenderer({
+      width: 1280,
+      height: 720,
+      getContext: () => ({ fillRect() {}, strokeRect() {}, drawImage() {} }),
+      getBoundingClientRect: () => ({ width: 1280, height: 720 })
+    });
+
+    for (const [alt, vxHeli, vxP47, expectedZoom] of [
+      [160, 380, 720, CAMERA_CONFIG.lowAltZoom],
+      [520, 380, 720, CAMERA_CONFIG.highAltZoom]
+    ]) {
+      const rHeli = createMockRenderer();
+      const rP47 = createMockRenderer();
+      const heli = { x: 0, y: alt, vx: vxHeli, dir: 1, turnTimer: 0, aircraftType: "heli" };
+      const p47 = { x: 0, y: alt, vx: vxP47, dir: 1, turnTimer: 0, aircraftType: "p47" };
+
+      for (let i = 0; i < 360; i++) {
+        rHeli.updateCamera(heli, 1 / 60);
+        rP47.updateCamera(p47, 1 / 60);
+      }
+
+      assert.ok(
+        Math.abs(rHeli.camZoom - expectedZoom) < 1e-3,
+        `Heli zoom at y=${alt}m should converge to ${expectedZoom} (got ${rHeli.camZoom})`
+      );
+      assert.ok(
+        Math.abs(rP47.camZoom - expectedZoom) < 1e-3,
+        `P-47 zoom at y=${alt}m should converge to ${expectedZoom} (got ${rP47.camZoom})`
+      );
+      assert.ok(
+        Math.abs(rHeli.camZoom - rP47.camZoom) < 1e-6,
+        `Heli and P-47 camZoom must match at y=${alt}m regardless of speed`
+      );
+      assert.ok(
+        Math.abs(rHeli.camY - rP47.camY) < 1e-6,
+        `Heli and P-47 camY must match at y=${alt}m`
+      );
+      assert.ok(
+        Math.abs(
+          rHeli.computeGroundScreenY(720, rHeli.camY, rHeli.camZoom) -
+          rP47.computeGroundScreenY(720, rP47.camY, rP47.camZoom)
+        ) < 1e-6,
+        `Heli and P-47 groundScreenY must match at y=${alt}m`
+      );
+    }
+
+    // Swapping aircraft on the base pad causes zero camera jump
+    const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+    const player = addPlayer(state, "p1", "allied", "heli");
+    player.x = BASES.allied.padCenterX;
+    player.y = 0;
+    player.vx = 0;
+    player.vy = 0;
+    player.landedAtBase = true;
+
+    const renderer = createMockRenderer();
+    renderer.snapCameraToPlayer(player);
+    const before = {
+      camX: renderer.camX,
+      camY: renderer.camY,
+      camZoom: renderer.camZoom,
+      groundScreenY: renderer.computeGroundScreenY(720, renderer.camY, renderer.camZoom)
+    };
+
+    const swapped = swapPlayerAircraft(state, "p1", "p47");
+    assert.equal(swapped, true);
+    renderer.updateCamera(player, 1 / 60);
+    const after = {
+      camX: renderer.camX,
+      camY: renderer.camY,
+      camZoom: renderer.camZoom,
+      groundScreenY: renderer.computeGroundScreenY(720, renderer.camY, renderer.camZoom)
+    };
+
+    assert.ok(Math.abs(after.camX - before.camX) < 1e-6, "No camX jump on base swap");
+    assert.ok(Math.abs(after.camY - before.camY) < 1e-6, "No camY jump on base swap");
+    assert.ok(Math.abs(after.camZoom - before.camZoom) < 1e-6, "No camZoom jump on base swap");
+    assert.ok(Math.abs(after.groundScreenY - before.groundScreenY) < 1e-6, "No groundScreenY jump on base swap");
+  } finally {
+    updateCameraConfig({ reset: true });
+  }
+});
+
+test("Two-zone elevation camera zooms slightly in below threshold and widens smoothly at high altitude", () => {
+  updateCameraConfig({ reset: true });
+  try {
+    const renderer = new SpriteBattlefieldRenderer({
+      width: 1280,
+      height: 720,
+      getContext: () => ({}),
+      getBoundingClientRect: () => ({ width: 1280, height: 720 })
+    });
+
+    const lowZoom = renderer.getTargetZoom(160);
+    const midZoom = renderer.getTargetZoom(CAMERA_CONFIG.lowAltThreshold + CAMERA_CONFIG.zoomTransitionBand * 0.5);
+    const highZoom = renderer.getTargetZoom(520);
+
+    assert.equal(lowZoom, CAMERA_CONFIG.lowAltZoom);
+    assert.ok(lowZoom > 1.05, `Low-alt zoom (${lowZoom}) is slightly zoomed in vs previous heli max 1.05`);
+    assert.ok(midZoom < lowZoom && midZoom > highZoom, "Mid-band altitude smoothly interpolates zoom");
+    assert.equal(highZoom, CAMERA_CONFIG.highAltZoom);
+    assert.ok(highZoom < lowZoom, "High-alt zoom is wider/deeper than low-alt close support zoom");
+
+    const visibleWidthLow = 1280 / lowZoom;
+    const visibleWidthHigh = 1280 / highZoom;
+    assert.ok(visibleWidthHigh > visibleWidthLow * 1.4, "High-alt FOV reveals significantly wider map span");
+  } finally {
+    updateCameraConfig({ reset: true });
+  }
+});
+
+test("High-altitude camera keeps player aircraft up to CEILING_Y, B-52 bomber, and ground inside viewport across screen heights", () => {
+  updateCameraConfig({ reset: true });
+  try {
+    const renderer = new SpriteBattlefieldRenderer({
+      width: 1280,
+      height: 720,
+      getContext: () => ({}),
+      getBoundingClientRect: () => ({ width: 1280, height: 720 })
+    });
+
+    const b52Alt = STRATEGIC_CONFIG.b52_raid.altitude;
+    for (const h of [560, 600, 650, 720]) {
+      for (const playerAlt of [b52Alt, CEILING_Y]) {
+        const player = { x: 0, y: playerAlt, vx: 380, dir: 1, turnTimer: 0, aircraftType: "heli" };
+        renderer.snapCameraToPlayer(player);
+        for (let i = 0; i < 240; i++) {
+          renderer.updateCamera(player, 1 / 60);
+        }
+
+        const groundY = renderer.computeGroundScreenY(h, renderer.camY, renderer.camZoom);
+        const playerPos = renderer.worldToScreen(player.x, playerAlt, 1280, groundY);
+        const playerSpriteTop = playerPos.sy - RENDER_HEIGHTS.heliFly * renderer.camZoom;
+        const b52Pos = renderer.worldToScreen(0, b52Alt, 1280, groundY);
+        const b52Top = b52Pos.sy - RENDER_HEIGHTS.b52 * 0.5 * renderer.camZoom;
+        const b52Bot = b52Pos.sy + RENDER_HEIGHTS.b52 * 0.5 * renderer.camZoom;
+
+        assert.ok(
+          groundY < h,
+          `Ground (y=0) must remain visible inside viewport h=${h} even when player is at y=${playerAlt}m (groundY=${groundY.toFixed(1)})`
+        );
+        assert.ok(
+          playerSpriteTop >= 40 && playerPos.sy < h,
+          `Player at y=${playerAlt}m must stay inside viewport h=${h} (top=${playerSpriteTop.toFixed(1)}, sy=${playerPos.sy.toFixed(1)})`
+        );
+        assert.ok(
+          b52Top >= 40 && b52Bot < h,
+          `B-52 at y=${b52Alt}m must stay inside viewport h=${h} when player is at y=${playerAlt}m (top=${b52Top.toFixed(1)}, bot=${b52Bot.toFixed(1)})`
+        );
+      }
+    }
+  } finally {
+    updateCameraConfig({ reset: true });
+  }
+});
+
+test("Flight Lab shared camera config patching (updateCameraConfig), schema completeness, and reset work cleanly", () => {
+  updateCameraConfig({ reset: true });
+  try {
+    const schemaKeys = [];
+    for (const group of CAMERA_TUNING_SCHEMA) {
+      for (const item of group.items) {
+        schemaKeys.push(item.key);
+        assert.equal(
+          typeof DEFAULT_CAMERA_CONFIG[item.key],
+          "number",
+          `Schema key ${item.key} must exist in DEFAULT_CAMERA_CONFIG`
+        );
+      }
+    }
+    assert.equal(schemaKeys.length, Object.keys(DEFAULT_CAMERA_CONFIG).length, "Schema exposes every camera parameter");
+
+    const renderer = new SpriteBattlefieldRenderer({
+      width: 1280,
+      height: 720,
+      getContext: () => ({}),
+      getBoundingClientRect: () => ({ width: 1280, height: 720 })
+    });
+
+    const patched = updateCameraConfig({
+      lowAltZoom: 1.24,
+      highAltZoom: 0.80,
+      lowAltThreshold: 300,
+      zoomTransitionBand: 100,
+      groundBaseFrac: 0.75,
+      ceilingHeadroomPx: 160
+    });
+    assert.equal(patched.lowAltZoom, 1.24);
+    assert.equal(patched.highAltZoom, 0.80);
+    assert.equal(renderer.getTargetZoom(250), 1.24);
+    assert.equal(renderer.getTargetZoom(450), 0.80);
+
+    const lowGround = renderer.computeGroundScreenY(720, 0, 1.24);
+    assert.ok(Math.abs(lowGround - 720 * 0.75) < 1e-6);
+
+    const ceilGround = renderer.computeGroundScreenY(600, CEILING_Y, 0.80);
+    assert.ok(ceilGround - CEILING_Y * 0.80 <= 160 + 1e-6);
+
+    const resetCfg = updateCameraConfig({ reset: true });
+    assert.deepEqual(resetCfg, { ...DEFAULT_CAMERA_CONFIG });
+  } finally {
+    updateCameraConfig({ reset: true });
+  }
+});
+
+test("AI bots (Chopper and P-47) share the same CEILING_Y flight envelope as players without lower altitude caps", () => {
+  const highAlt = CEILING_Y - 25;
+
+  // 1. Helicopter bot perceives and climbs after a ceiling-hugging enemy aircraft
+  const sHeli = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
+  const heliBot = addPlayer(sHeli, "bot_allied_1", "allied", "heli", { isBot: true });
+  heliBot.x = -300;
+  heliBot.y = 400;
+  heliBot.landedAtBase = false;
+  const highEnemyForHeli = addPlayer(sHeli, "enemy_p1", "enemy", "heli", { isBot: false });
+  highEnemyForHeli.x = 150;
+  highEnemyForHeli.y = highAlt;
+  highEnemyForHeli.maxHp = 2000;
+  highEnemyForHeli.hp = 2000;
+  highEnemyForHeli.landedAtBase = false;
+
+  for (let t = 0; t < 180; t++) {
+    highEnemyForHeli.x = 150;
+    highEnemyForHeli.y = highAlt;
+    highEnemyForHeli.vx = 0;
+    highEnemyForHeli.vy = 0;
+    highEnemyForHeli.hp = 2000;
+    stepSimulation(sHeli, {});
+  }
+  assert.equal(heliBot.botAi?.mode, "air_combat", "Heli bot detects and engages high-altitude enemy near CEILING_Y");
+  assert.ok(heliBot.y > 560, `Heli bot climbs freely above old 520m cap toward CEILING_Y (y=${heliBot.y.toFixed(1)})`);
+
+  // 2. P-47 bot engages and climbs after a ceiling-hugging enemy aircraft
+  const sP47 = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
+  const p47Bot = addPlayer(sP47, "bot_allied_2", "allied", "p47", { isBot: true });
+  p47Bot.x = -500;
+  p47Bot.y = 400;
+  p47Bot.vx = 420;
+  p47Bot.speed = 420;
+  p47Bot.dir = 1;
+  p47Bot.landedAtBase = false;
+  const highEnemyForP47 = addPlayer(sP47, "enemy_p1", "enemy", "p47", { isBot: false });
+  highEnemyForP47.x = 150;
+  highEnemyForP47.y = highAlt;
+  highEnemyForP47.maxHp = 2000;
+  highEnemyForP47.hp = 2000;
+  highEnemyForP47.landedAtBase = false;
+
+  for (let t = 0; t < 180; t++) {
+    highEnemyForP47.x = 150;
+    highEnemyForP47.y = highAlt;
+    highEnemyForP47.vx = 0;
+    highEnemyForP47.vy = 0;
+    highEnemyForP47.hp = 2000;
+    stepSimulation(sP47, {});
+  }
+  assert.equal(p47Bot.botAi?.mode, "air_combat", "P-47 bot engages high-altitude enemy near CEILING_Y");
+  assert.ok(p47Bot.y > 560, `P-47 bot climbs freely above old 520m cap toward CEILING_Y (y=${p47Bot.y.toFixed(1)})`);
+
+  // 3. Heli bot also intercepts and shoots enemy B-52 at STRATEGIC_CONFIG.b52_raid.altitude
+  const sB52 = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
+  const enemyCmd = addPlayer(sB52, "enemy_cmd", "enemy", "heli", { isBot: false });
+  enemyCmd.alive = false;
+  sB52.specialWeapons.enemy.available = 1;
+  const b52 = launchSpecialWeapon(sB52, "enemy_cmd", "b52", { targetX: 0 });
+  b52.x = 100;
+  const b52Heli = addPlayer(sB52, "bot_allied_1", "allied", "heli", { isBot: true });
+  b52Heli.x = -250;
+  b52Heli.y = 260;
+  b52Heli.landedAtBase = false;
+
+  let heliB52Shots = 0;
+  for (let t = 0; t < 160; t++) {
+    stepSimulation(sB52, {});
+    if (sB52.events.some((e) => e.type === "primary_fired" && e.playerId === b52Heli.id)) heliB52Shots += 1;
+  }
+  assert.equal(b52Heli.botAi?.mode, "air_combat", "Heli bot enters air_combat to intercept enemy B-52");
+  assert.ok(b52Heli.y > 450, `Heli bot climbs toward B-52 altitude (y=${b52Heli.y.toFixed(1)})`);
+  assert.ok(heliB52Shots > 0 || b52.hp < b52.maxHp, "Heli bot fires on enemy B-52");
+
+  // 4. Evasive climbs on both Heli and P-47 command up all the way to CEILING_Y
+  const sEv = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
+  const evHeli = addPlayer(sEv, "bot_allied_1", "allied", "heli", { isBot: true });
+  evHeli.y = CEILING_Y - 30;
+  evHeli.landedAtBase = false;
+  evHeli.botAi = { mode: "evade", evadePattern: "climb", evadeTicks: 10, evadeDir: 1, evadeCooldown: 0 };
+  assert.equal(computeBotPilotInput(sEv, evHeli).up, true, "Heli evade climb commands up at CEILING_Y - 30");
+
+  const evP47 = addPlayer(sEv, "bot_allied_2", "allied", "p47", { isBot: true });
+  evP47.y = CEILING_Y - 30;
+  evP47.landedAtBase = false;
+  evP47.botAi = { mode: "evade", evadePattern: "climb_break", evadeTicks: 10, evadeCooldown: 0 };
+  assert.equal(computeBotPilotInput(sEv, evP47).up, true, "P-47 evade climb commands up at CEILING_Y - 30");
 });

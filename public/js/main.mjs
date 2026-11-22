@@ -15,6 +15,7 @@ import {
   stepSimulation,
   swapPlayerAircraft,
   syncBotPlayers,
+  updateCameraConfig,
   updateGroundConfig,
   updateHeliConfig,
   updateP47Config
@@ -34,6 +35,8 @@ try {
   if (saved) updateP47Config(JSON.parse(saved));
   const savedHeli = localStorage.getItem("glory_days_heli_config_v1");
   if (savedHeli) updateHeliConfig(JSON.parse(savedHeli));
+  const savedCamera = localStorage.getItem("glory_days_camera_config_v2");
+  if (savedCamera) updateCameraConfig(JSON.parse(savedCamera));
   const savedGround = localStorage.getItem("glory_days_ground_config_v1");
   if (savedGround) updateGroundConfig(JSON.parse(savedGround));
 } catch {
@@ -364,6 +367,9 @@ function connectWebSocket() {
         if (data.heliConfig) {
           updateHeliConfig(data.heliConfig);
         }
+        if (data.cameraConfig) {
+          updateCameraConfig(data.cameraConfig);
+        }
         if (data.groundConfig) {
           updateGroundConfig(data.groundConfig);
         }
@@ -372,6 +378,8 @@ function connectWebSocket() {
         updateP47Config(data.config);
       } else if (data.type === "heliConfig") {
         updateHeliConfig(data.config);
+      } else if (data.type === "cameraConfig") {
+        updateCameraConfig(data.config);
       } else if (data.type === "groundConfig") {
         updateGroundConfig(data.config);
       } else if (data.type === "snapshot") {
@@ -425,8 +433,7 @@ function loop(now) {
       inputHeartbeat = 0;
       const lp = state.players[localPlayerId];
       if (lp) {
-        renderer.camX = lp.x + lp.dir * 130;
-        renderer.camY = Math.max(150, lp.y + 90);
+        renderer.snapCameraToPlayer(lp);
       }
     }
     prevPhase = state.phase;
@@ -461,7 +468,13 @@ function loop(now) {
     }
 
     renderer.render(state, localPlayerId, frameDt, b52Aiming);
-    hud.update(state, localPlayerId, renderer.camX, b52Aiming, audio.enabled, roomsList);
+    const camZoomSafe = Math.max(0.2, renderer.camZoom);
+    const camView = {
+      widthWorld: (renderer.lastViewW || 1280) / camZoomSafe,
+      minY: ((renderer.lastGroundScreenY || 560) - (renderer.lastViewH || 720)) / camZoomSafe,
+      maxY: (renderer.lastGroundScreenY || 560) / camZoomSafe
+    };
+    hud.update(state, localPlayerId, renderer.camX, b52Aiming, audio.enabled, roomsList, camView);
   } catch (err) {
     console.error("Glory Days loop error:", err);
   }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AIRCRAFT_CONFIG, DT, SNAPSHOT_INTERVAL_TICKS } from "../shared/constants.mjs";
+import { AIRCRAFT_CONFIG, CAMERA_CONFIG, DT, SNAPSHOT_INTERVAL_TICKS } from "../shared/constants.mjs";
 import {
   addPlayer,
   configureMatch,
@@ -24,6 +24,7 @@ import {
   stepSimulation,
   swapPlayerAircraft,
   syncBotPlayers,
+  updateCameraConfig,
   updateGroundConfig,
   updateHeliConfig,
   updateP47Config
@@ -187,6 +188,22 @@ function persistHeliConfigToFile(config) {
       replaceSourceBlock(airSection, "  heli: {\n", "\n  },", (sub) =>
         applyBlockPrimitives(sub, config)
       )
+    );
+    if (nextSrc !== src) {
+      fs.writeFileSync(constantsPath, nextSrc, "utf8");
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function persistCameraConfigToFile(config) {
+  try {
+    const constantsPath = path.join(SHARED_DIR, "constants.mjs");
+    const src = fs.readFileSync(constantsPath, "utf8");
+    const nextSrc = replaceSourceBlock(src, "export const CAMERA_CONFIG = {\n", "\n};", (block) =>
+      applyBlockPrimitives(block, config)
     );
     if (nextSrc !== src) {
       fs.writeFileSync(constantsPath, nextSrc, "utf8");
@@ -372,6 +389,7 @@ function attachClientToRoom(client, targetRoom, choice = {}) {
       rooms: getRoomsSummary(),
       p47Config: { ...AIRCRAFT_CONFIG.p47 },
       heliConfig: { ...AIRCRAFT_CONFIG.heli },
+      cameraConfig: { ...CAMERA_CONFIG },
       groundConfig: getGroundConfigSnapshot()
     })));
   }
@@ -431,6 +449,7 @@ server.on("upgrade", (req, socket) => {
     if (!socket.destroyed) {
       socket.write(encodeWsFrame(JSON.stringify({ type: "p47Config", config: { ...AIRCRAFT_CONFIG.p47 } })));
       socket.write(encodeWsFrame(JSON.stringify({ type: "heliConfig", config: { ...AIRCRAFT_CONFIG.heli } })));
+      socket.write(encodeWsFrame(JSON.stringify({ type: "cameraConfig", config: { ...CAMERA_CONFIG } })));
       socket.write(encodeWsFrame(JSON.stringify({ type: "groundConfig", config: getGroundConfigSnapshot() })));
     }
   } else {
@@ -477,6 +496,18 @@ server.on("upgrade", (req, socket) => {
               persistHeliConfigToFile(config);
             }
             const frame = encodeWsFrame(JSON.stringify({ type: "heliConfig", config }));
+            for (const c of allClients.values()) {
+              if (!c.socket.destroyed) c.socket.write(frame);
+            }
+            continue;
+          }
+
+          if (cmd.type === "updateCameraConfig" && cmd.patch) {
+            const config = updateCameraConfig(cmd.patch);
+            if (cmd.persist === true) {
+              persistCameraConfigToFile(config);
+            }
+            const frame = encodeWsFrame(JSON.stringify({ type: "cameraConfig", config }));
             for (const c of allClients.values()) {
               if (!c.socket.destroyed) c.socket.write(frame);
             }
