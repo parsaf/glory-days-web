@@ -3883,3 +3883,101 @@ test("P-47 Flight Lab weapons & hull tuning (updateP47Config), schema completene
     assert.equal(resetCfg.secondaryDamage, DEFAULT_P47_CONFIG.secondaryDamage);
   }
 });
+
+test("Renderer camera tracks actual motion during braking/turnaround and keeps ground strip world-locked across zoom", () => {
+  const groundCalls = [];
+  const mockCtx = {
+    fillStyle: "",
+    fillRect() {},
+    drawImage(img, x, y, width, height) {
+      groundCalls.push({ img, x, y, width, height });
+    }
+  };
+  const renderer = new SpriteBattlefieldRenderer({
+    width: 1280,
+    height: 720,
+    getContext: () => mockCtx,
+    getBoundingClientRect: () => ({ width: 1280, height: 720 })
+  });
+
+  // 1. P-47 flying right, then holding left to brake and complete a U-turn
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const p47 = addPlayer(state, "p1", "allied", "p47");
+  p47.x = -1000;
+  p47.y = 320;
+  p47.dir = 1;
+  p47.speed = AIRCRAFT_CONFIG.p47.maxSpeed;
+  p47.vx = p47.speed;
+  p47.vy = 0;
+
+  // Settle camera in right-flying cruise before initiating opposite hold
+  for (let i = 0; i < 120; i++) {
+    stepSimulation(state, { p1: { right: true } });
+    renderer.updateCamera(p47, 1 / 60);
+  }
+  assert.ok(renderer.camX > p47.x, "Camera leads ahead while flying right");
+
+  let sawBraking = false;
+  let sawTurning = false;
+  let sawPostTurn = false;
+  let turnStartZoom = null;
+
+  for (let i = 0; i < 240; i++) {
+    const prevX = p47.x;
+    const prevCamX = renderer.camX;
+    const wasTurning = p47.turnTimer > 0;
+    const wasDir = p47.dir;
+
+    stepSimulation(state, { p1: { left: true } });
+    renderer.updateCamera(p47, 1 / 60);
+
+    const dx = p47.x - prevX;
+    const dCamX = renderer.camX - prevCamX;
+
+    if (p47.turnTimer > 0) {
+      if (!wasTurning) turnStartZoom = renderer.camZoom;
+      sawTurning = true;
+      assert.ok(
+        Math.abs(dCamX - dx) < 1e-6,
+        `Camera must track actual plane displacement 1:1 during turnaround (dCamX=${dCamX}, dx=${dx})`
+      );
+      assert.ok(
+        Math.abs(renderer.camZoom - turnStartZoom) < 1e-9,
+        "Camera zoom must stay constant throughout turnaround"
+      );
+    } else if (wasDir === 1 && p47.vx > 0) {
+      sawBraking = true;
+      assert.ok(
+        renderer.camX >= prevCamX - 1e-6,
+        `Camera must not slide left while plane is still moving right during braking (dCamX=${dCamX}, vx=${p47.vx})`
+      );
+    } else if (p47.dir === -1) {
+      sawPostTurn = true;
+    }
+  }
+
+  assert.equal(sawBraking, true, "Observed braking phase before turnaround");
+  assert.equal(sawTurning, true, "Observed turnaround phase");
+  assert.equal(sawPostTurn, true, "Observed post-turnaround flight phase");
+  assert.ok(renderer.camX < p47.x, "Camera smoothly shifts to lead left once plane is flying left after turnaround");
+
+  // 2. Ground strip tile stays world-locked across P-47 flight zoom levels (0.78 and 0.86)
+  const tileImg = { naturalWidth: 1024, naturalHeight: 256 };
+  renderer.landscape.set("ground_strip_tile", tileImg);
+  renderer.camX = -5000;
+  const tileWorldW = 200 * (tileImg.naturalWidth / tileImg.naturalHeight);
+
+  for (const z of [0.78, 0.86]) {
+    groundCalls.length = 0;
+    renderer.camZoom = z;
+    renderer.drawDesertGround(1280, 720, 560, z);
+    assert.ok(groundCalls.length > 0, `Ground tiles drawn at zoom ${z}`);
+    const firstTileWorldX = (groundCalls[0].x - 1280 * 0.5) / z + renderer.camX;
+    const phase = ((firstTileWorldX % tileWorldW) + tileWorldW) % tileWorldW;
+    const distFromBoundary = Math.min(phase, tileWorldW - phase);
+    assert.ok(
+      distFromBoundary < 1e-6,
+      `Ground strip tile must align to world grid at zoom ${z} (offset=${distFromBoundary})`
+    );
+  }
+});

@@ -58,6 +58,9 @@ export class SpriteBattlefieldRenderer {
     this.camX = BASES.allied.padCenterX + 180;
     this.camY = 180;
     this.camZoom = 1.0;
+    this.camLeadX = null;
+    this._lastCamX = null;
+    this._wasTurning = false;
     this.ready = false;
     this.showHealthBars = true;
     this.showUnitHealthBars = false;
@@ -140,17 +143,51 @@ export class SpriteBattlefieldRenderer {
   }
 
   updateCamera(focusPlayer, dt) {
-    if (!focusPlayer) return;
-    const lookAheadX = focusPlayer.vx * 0.42 + focusPlayer.dir * 130;
-    const targetX = Math.max(MIN_X + 380, Math.min(MAX_X - 380, focusPlayer.x + lookAheadX));
-    const targetY = Math.max(150, Math.min(760, focusPlayer.y + 90));
-    const speedNorm = Math.min(1, Math.abs(focusPlayer.vx) / Math.max(1, AIRCRAFT_CONFIG.p47.maxSpeed));
-    const targetZoom = focusPlayer.aircraftType === "p47" ? 0.92 - speedNorm * 0.14 : 1.05 - speedNorm * 0.10;
+    if (!focusPlayer || dt <= 0) return;
+    const isTurning = (focusPlayer.turnTimer || 0) > 0;
 
-    const lerp = Math.min(1, dt * 6);
-    this.camX += (targetX - this.camX) * lerp;
-    this.camY += (targetY - this.camY) * lerp;
-    this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 3);
+    if (this.camLeadX == null || this._lastCamX !== this.camX) {
+      this.camLeadX = this.camX - focusPlayer.x;
+    }
+
+    if (isTurning) {
+      if (!this._wasTurning) {
+        // Lock current offset on turn entry so pre-turn lerp lag does not jump or drift
+        this.camLeadX = this.camX - focusPlayer.x;
+      }
+    } else {
+      const targetLeadX = focusPlayer.vx * 0.42 + focusPlayer.dir * 130;
+      const leadLerp = Math.min(1, dt * 4.5);
+      let leadStep = (targetLeadX - this.camLeadX) * leadLerp;
+      // Prevent lead pullback from reversing camera direction against actual horizontal motion
+      if (focusPlayer.vx * leadStep < 0) {
+        const maxPullback = Math.abs(focusPlayer.vx * dt) * 0.5;
+        leadStep = Math.sign(leadStep) * Math.min(Math.abs(leadStep), maxPullback);
+      }
+      this.camLeadX += leadStep;
+    }
+
+    const targetX = Math.max(MIN_X + 380, Math.min(MAX_X - 380, focusPlayer.x + this.camLeadX));
+    const targetY = Math.max(150, Math.min(760, focusPlayer.y + 90));
+
+    if (isTurning) {
+      this.camX = targetX;
+    } else {
+      const lerp = Math.min(1, dt * 6);
+      this.camX += (targetX - this.camX) * lerp;
+    }
+
+    const lerpY = Math.min(1, dt * 6);
+    this.camY += (targetY - this.camY) * lerpY;
+
+    if (!isTurning) {
+      const speedNorm = Math.min(1, Math.abs(focusPlayer.vx) / Math.max(1, AIRCRAFT_CONFIG.p47.maxSpeed));
+      const targetZoom = focusPlayer.aircraftType === "p47" ? 0.92 - speedNorm * 0.14 : 1.05 - speedNorm * 0.10;
+      this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 3);
+    }
+
+    this._lastCamX = this.camX;
+    this._wasTurning = isTurning;
   }
 
   worldToScreen(wx, wy, w, groundScreenY) {
@@ -1009,7 +1046,7 @@ export class SpriteBattlefieldRenderer {
   drawDesertGround(w, h, groundScreenY, z) {
     const ctx = this.ctx;
     const groundTile = this.landscape.get("ground_strip_tile");
-    const tileH = Math.max(175, 200 * z);
+    const tileH = 200 * z;
     const topY = groundScreenY - tileH * 0.28;
 
     if (groundTile) {
