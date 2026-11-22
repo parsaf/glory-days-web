@@ -65,6 +65,10 @@ export class KeyboardInput {
           this.onAction({ type: "toggleBots" });
           return;
         }
+        if (code === "KeyC") {
+          this.onAction({ type: "cycleBotAircraft" });
+          return;
+        }
         if (code === "KeyT") {
           this.onAction({ type: "toggleAutoProduction" });
           return;

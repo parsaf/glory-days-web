@@ -7,6 +7,7 @@ import {
   AUTO_PRODUCTION_PATTERN,
   BASE_INCOME_PER_SEC,
   BASES,
+  BOT_AIRCRAFT_MODES,
   BUNKER_INCOME_PER_SEC,
   BUNKER_X_POSITIONS,
   BURST_FIRE_INTERVAL,
@@ -24,6 +25,7 @@ import {
   DEFAULT_UNIT_CONFIG,
   DEFENSE_CONFIG,
   DT,
+  evaluateP47LandingSpeed,
   GRAVITY,
   GROUND_BEHAVIOR_CONFIG,
   GROUND_Y,
@@ -44,6 +46,8 @@ import {
   UNIT_CONFIG,
   VILLAGE_X_POSITIONS
 } from "./constants.mjs";
+
+export { evaluateP47LandingSpeed };
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -351,6 +355,7 @@ export function createInitialState(opts = {}) {
 
   const matchMode = MATCH_MODES[opts.matchMode] ? opts.matchMode : "1v1";
   const botsEnabled = Boolean(opts.botsEnabled);
+  const botAircraft = BOT_AIRCRAFT_MODES.includes(opts.botAircraft) ? opts.botAircraft : "auto";
   const phase = opts.phase === "lobby" ? "lobby" : "playing";
   let autoProduction;
   if (opts.autoProduction && typeof opts.autoProduction === "object") {
@@ -371,6 +376,7 @@ export function createInitialState(opts = {}) {
     winner: null,
     matchMode,
     botsEnabled,
+    botAircraft,
     autoProduction,
     autoProdCooldown: { allied: 0, enemy: 0 },
     autoProdCounter: { allied: 0, enemy: 0 },
@@ -427,8 +433,12 @@ export function createInitialState(opts = {}) {
   return state;
 }
 
+export function getBaseSpawnX(team, aircraftType = "heli") {
+  const base = BASES[team] || BASES.allied;
+  return aircraftType === "p47" ? base.stripSpawnX : base.padCenterX;
+}
+
 export function createPlayer(id, team = "allied", aircraftType = "heli", opts = {}) {
-  const base = BASES[team];
   const cfg = AIRCRAFT_CONFIG[aircraftType];
   const dir = team === "allied" ? 1 : -1;
   return {
@@ -438,7 +448,7 @@ export function createPlayer(id, team = "allied", aircraftType = "heli", opts = 
     isBot: Boolean(opts.isBot),
     callsign: opts.callsign || id.toUpperCase(),
     ready: Boolean(opts.ready),
-    x: base.padCenterX,
+    x: getBaseSpawnX(team, aircraftType),
     y: 0,
     vx: 0,
     vy: 0,
@@ -459,6 +469,7 @@ export function createPlayer(id, team = "allied", aircraftType = "heli", opts = 
     passengers: aircraftType === "heli" ? ["infantry", "infantry", "infantry", "infantry"] : [],
     cabinCapacity: cfg.cabinCapacity,
     landedAtBase: true,
+    inServiceZone: aircraftType === "heli",
     alive: true,
     crashing: false,
     crashSlideTicks: 0,
@@ -510,6 +521,7 @@ function ensureTeamStats(state, team) {
 export function syncBotPlayers(state) {
   const modeCfg = MATCH_MODES[state.matchMode] || MATCH_MODES["1v1"];
   const teamSize = modeCfg.teamSize;
+  const botChoice = BOT_AIRCRAFT_MODES.includes(state.botAircraft) ? state.botAircraft : "auto";
 
   if (!state.botsEnabled) {
     for (const [id, p] of Object.entries(state.players)) {
@@ -528,13 +540,31 @@ export function syncBotPlayers(state) {
       delete state.players[rem.id];
     }
 
+    const resolveBotCraft = (slotIdx) => {
+      if (botChoice === "heli" || botChoice === "p47") return botChoice;
+      return humanCount === 0
+        ? (slotIdx % 2 === 1 ? "heli" : "p47")
+        : (slotIdx % 2 === 1 ? "p47" : "heli");
+    };
+
+    if (state.phase === "lobby") {
+      existingBots.forEach((bot, arrIdx) => {
+        const matchIdx = /^bot_(?:allied|enemy)_(\d+)$/.exec(bot.id);
+        const slotIdx = matchIdx ? Number(matchIdx[1]) : arrIdx + 1;
+        const desiredType = resolveBotCraft(slotIdx);
+        if (bot.aircraftType !== desiredType) {
+          const replaced = createPlayer(bot.id, team, desiredType, { isBot: true, callsign: bot.callsign });
+          state.players[bot.id] = replaced;
+          existingBots[arrIdx] = replaced;
+        }
+      });
+    }
+
     let idx = 1;
     while (existingBots.length < desiredBots) {
       const botId = `bot_${team}_${idx}`;
       if (!state.players[botId]) {
-        const aircraftType = humanCount === 0
-          ? (idx % 2 === 1 ? "heli" : "p47")
-          : (idx % 2 === 1 ? "p47" : "heli");
+        const aircraftType = resolveBotCraft(idx);
         const callsign = `${team === "allied" ? "ALLY" : "ENEMY"}-${idx}`;
         const bot = createPlayer(botId, team, aircraftType, { isBot: true, callsign });
         state.players[botId] = bot;
@@ -552,6 +582,9 @@ export function configureMatch(state, opts = {}) {
   if (typeof opts.botsEnabled === "boolean") {
     state.botsEnabled = opts.botsEnabled;
   }
+  if (state.phase === "lobby" && opts.botAircraft && BOT_AIRCRAFT_MODES.includes(opts.botAircraft)) {
+    state.botAircraft = opts.botAircraft;
+  }
   if (opts.autoProduction && typeof opts.autoProduction === "object") {
     if (!state.autoProduction) state.autoProduction = { allied: false, enemy: false };
     if (typeof opts.autoProduction.allied === "boolean") state.autoProduction.allied = opts.autoProduction.allied;
@@ -562,9 +595,10 @@ export function configureMatch(state, opts = {}) {
     type: "match_configured",
     matchMode: state.matchMode,
     botsEnabled: state.botsEnabled,
+    botAircraft: state.botAircraft || "auto",
     tick: state.tick
   });
-  return { matchMode: state.matchMode, botsEnabled: state.botsEnabled };
+  return { matchMode: state.matchMode, botsEnabled: state.botsEnabled, botAircraft: state.botAircraft || "auto" };
 }
 
 export function resetMatch(state, opts = {}) {
@@ -576,6 +610,11 @@ export function resetMatch(state, opts = {}) {
   }
   if (typeof opts.botsEnabled === "boolean") {
     state.botsEnabled = opts.botsEnabled;
+  }
+  if (state.phase === "lobby" && opts.botAircraft && BOT_AIRCRAFT_MODES.includes(opts.botAircraft)) {
+    state.botAircraft = opts.botAircraft;
+  } else if (!BOT_AIRCRAFT_MODES.includes(state.botAircraft)) {
+    state.botAircraft = "auto";
   }
   if (opts.autoProduction && typeof opts.autoProduction === "object") {
     state.autoProduction = {
@@ -716,6 +755,17 @@ export function removePlayer(state, id) {
 
 export function isOnFriendlyPad(player) {
   const base = BASES[player.team];
+  if (player.aircraftType === "p47") {
+    return player.x >= base.stripMinX && player.x <= base.stripMaxX && player.y <= 3;
+  }
+  return player.x >= base.padMinX && player.x <= base.padMaxX && player.y <= 3;
+}
+
+export function isOnFriendlyServiceZone(player) {
+  const base = BASES[player.team];
+  if (player.aircraftType === "p47") {
+    return player.x >= base.serviceMinX && player.x <= base.serviceMaxX && player.y <= 3;
+  }
   return player.x >= base.padMinX && player.x <= base.padMaxX && player.y <= 3;
 }
 
@@ -923,7 +973,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
   player.botAi = null;
 
   if (mode === "runway") {
-    player.x = base.padCenterX;
+    player.x = base.stripSpawnX;
     player.y = 0;
     player.speed = 0;
     player.vx = 0;
@@ -1027,6 +1077,20 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
         hp: 40
       });
     }
+  } else if (mode === "landing") {
+    const approachDir = -dir;
+    player.dir = approachDir;
+    player.turnStartDir = approachDir;
+    player.x = player.team === "allied" ? base.stripMaxX + 950 : base.stripMinX - 950;
+    player.y = 145;
+    player.speed = cfg.cruiseSpeed;
+    player.vx = approachDir * cfg.cruiseSpeed;
+    player.vy = 0;
+    player.pitch = 0;
+    player.effectivePitch = 0;
+    player.throttleOffTime = 0;
+    player.flightStage = 2;
+    player.landedAtBase = false;
   } else {
     player.x = player.team === "allied" ? -1200 : 1200;
     player.y = 440;
@@ -1214,6 +1278,8 @@ export function swapPlayerAircraft(state, playerId, nextType = null) {
   player.turnTimer = 0;
   player.turnDuration = cfg.turnDuration;
   player.dir = player.team === "allied" ? 1 : -1;
+  player.x = getBaseSpawnX(player.team, targetType);
+  player.inServiceZone = targetType === "heli";
   player.burstReservoir = BURST_MAX_TICKS;
   player.primaryCooldown = 0;
   player.primaryIdleTicks = 0;
@@ -1614,7 +1680,12 @@ export function updateP47(state, player, input, dt) {
 
   // Landed / Runway Takeoff roll (only when already resting on ground with near-zero vertical velocity)
   const isGrounded = player.y <= 0.001 && Math.abs(player.vy) < 5;
-  if (isGrounded && player.turnTimer === 0 && (vInput <= 0 || player.speed < cfg.takeoffSpeed)) {
+  if (isGrounded && player.turnTimer === 0) {
+    const groundAccel = cfg.groundAccelRate ?? 160;
+    const groundBrake = cfg.groundBrakeRate ?? 320;
+    const stripFriction = cfg.groundFriction ?? 110;
+    const liftoffSpeed = Math.max(cfg.takeoffSpeed, cfg.minGlideSpeed);
+
     player.y = 0;
     player.vy = 0;
     player.stallVy = 0;
@@ -1631,17 +1702,20 @@ export function updateP47(state, player, input, dt) {
     if (hInput !== 0) {
       if (player.speed < 15) player.dir = hInput;
       if (hInput === player.dir) {
-        player.speed = Math.min(cfg.maxSpeed, player.speed + cfg.accelRate * 1.25 * dt);
+        player.speed = Math.min(cfg.maxSpeed, player.speed + groundAccel * dt);
       } else {
-        player.speed = Math.max(0, player.speed - cfg.accelRate * 1.6 * dt);
+        player.speed = Math.max(0, player.speed - groundBrake * dt);
         if (player.speed < 15) player.dir = hInput;
       }
     } else {
-      const groundFriction = isOnFriendlyPad(player) ? 140 : 280;
+      const groundFriction = isOnFriendlyPad(player) ? stripFriction : 280;
       player.speed = Math.max(0, player.speed - groundFriction * dt);
     }
 
-    // Off-base ground rolling deals scrape damage proportional to momentum
+    player.vx = player.dir * player.speed;
+    player.x = clamp(player.x + player.vx * dt, MIN_X + 80, MAX_X - 80);
+
+    // Off-runway / overrun ground rolling deals scrape damage proportional to momentum
     if (!isOnFriendlyPad(player) && player.speed > 12) {
       player.hp = Math.max(0, player.hp - (22 + player.speed * 0.28) * dt);
       if (player.hp <= 0) {
@@ -1655,14 +1729,12 @@ export function updateP47(state, player, input, dt) {
       }
     }
 
-    player.vx = player.dir * player.speed;
-    player.x = clamp(player.x + player.vx * dt, MIN_X + 80, MAX_X - 80);
-
-    // Liftoff once above takeoff speed and pulling Up
-    if (vInput > 0 && player.speed >= cfg.takeoffSpeed) {
+    // Liftoff requires forward thrust, minimum flight speed, and pulling Up
+    if (hInput === player.dir && vInput > 0 && player.speed >= liftoffSpeed) {
       player.y = 4;
       player.pitch = 0.22;
       player.effectivePitch = 0.22;
+      player.vx = player.dir * player.speed * Math.cos(player.pitch);
       player.vy = player.speed * Math.sin(player.pitch);
     }
     player.rotorPhase += dt * (player.speed > 20 ? 22 : 10);
@@ -1784,6 +1856,11 @@ export function updateP47(state, player, input, dt) {
     effectivePitch = clamp(player.pitch + (vInput === 0 ? wavePitch : 0), -cfg.maxPitch, cfg.maxPitch);
     player.vx = player.dir * player.speed * Math.cos(effectivePitch);
     player.vy = player.speed * Math.sin(effectivePitch) + (vInput === 0 ? waveVelY : 0) - player.stallVy;
+    const base = BASES[player.team];
+    const inLandingFlareZone = player.y <= 120 && player.x >= base.stripMinX - 220 && player.x <= base.stripMaxX + 220;
+    if (inLandingFlareZone || (hInput === -player.dir && player.y <= 120)) {
+      player.vy = Math.min(-Math.max(player.stallVy, 12), player.vy);
+    }
   } else if (player.throttleOffTime - graceDur <= stage3Dur) {
     player.flightStage = 3;
     player.stallTime = player.throttleOffTime - graceDur;
@@ -1840,9 +1917,47 @@ export function updateP47(state, player, input, dt) {
     const impactVx = Math.abs(player.vx);
     const momentumSpeed = Math.hypot(impactVx, impactVy);
     const onStrip = isOnFriendlyPad(player);
+    const minNoseDownTol = cfg.landingMinNoseDownPitch ?? 0.06;
+    const noseSafeForLanding = player.pitch >= -minNoseDownTol;
 
-    const safeAirstripLanding = onStrip && impactVy <= cfg.safeLandingVy && Math.abs(player.pitch) <= cfg.safeLandingPitch;
-    if (safeAirstripLanding) {
+    if (onStrip && noseSafeForLanding) {
+      const evalRes = evaluateP47LandingSpeed(player.speed, player.maxHp, cfg);
+      if (evalRes.fatal) {
+        player.y = 0;
+        player.vy = 0;
+        player.hp = 0;
+        state.events.push({
+          type: "hard_landing",
+          playerId: player.id,
+          x: player.x,
+          damage: player.maxHp,
+          bounced: false,
+          onStrip: true,
+          zone: evalRes.zone,
+          speed: player.speed,
+          tick: state.tick
+        });
+        return "crash";
+      }
+      if (evalRes.damage > 0) {
+        player.hp = Math.max(0, player.hp - evalRes.damage);
+        state.events.push({
+          type: "hard_landing",
+          playerId: player.id,
+          x: player.x,
+          damage: evalRes.damage,
+          bounced: false,
+          onStrip: true,
+          zone: evalRes.zone,
+          speed: player.speed,
+          tick: state.tick
+        });
+        if (player.hp <= 0) {
+          player.y = 0;
+          player.vy = 0;
+          return "crash";
+        }
+      }
       player.y = 0;
       player.vy = 0;
       player.stallVy = 0;
@@ -1854,9 +1969,10 @@ export function updateP47(state, player, input, dt) {
       player.oppHoldTime = 0;
       player.wavePhase = 0;
       player.speed = impactVx;
+      return "ok";
     } else {
       const dmg = onStrip
-        ? (Math.max(0, impactVy - cfg.safeLandingVy) * 0.75 + Math.max(0, Math.abs(player.pitch) - cfg.safeLandingPitch) * 110) * (0.6 + momentumSpeed / 320)
+        ? (10 + impactVy * 0.35 + Math.max(0, -player.pitch - minNoseDownTol) * 110) * (0.6 + momentumSpeed / 320)
         : (28 + impactVy * 0.85 + Math.max(0, -player.pitch) * 70) * (0.55 + momentumSpeed / 300);
 
       player.hp = Math.max(0, player.hp - dmg);
@@ -5242,19 +5358,29 @@ function selectP47AirTarget(state, bot, ai, frontlineX, forwardDir, enemyHqX) {
 }
 
 function flyP47ToBaseAndLand(state, bot, ai, inp, homeX, forwardDir) {
-  const padMinX = BASES[bot.team].padMinX;
-  const padMaxX = BASES[bot.team].padMaxX;
-  const entryX = homeX + forwardDir * 240;
+  const stripMinX = BASES[bot.team].stripMinX;
+  const stripMaxX = BASES[bot.team].stripMaxX;
+  const entryX = (forwardDir === 1 ? stripMaxX : stripMinX) + forwardDir * 140;
 
   if (bot.y <= 0.05 && isOnFriendlyPad(bot)) {
-    if (bot.speed > 20) {
+    if (isOnFriendlyServiceZone(bot)) {
+      if (bot.speed > 18) {
+        inp[bot.dir === 1 ? "left" : "right"] = true;
+      }
+      return;
+    }
+    const dxToCenter = homeX - bot.x;
+    const desiredDir = dxToCenter >= 0 ? 1 : -1;
+    const targetTaxiSpeed = clamp(Math.abs(dxToCenter) * 0.75, 45, 140);
+    if (bot.dir !== desiredDir || bot.speed > targetTaxiSpeed + 12) {
       inp[bot.dir === 1 ? "left" : "right"] = true;
-      inp.down = true;
+    } else if (bot.speed < targetTaxiSpeed - 12) {
+      inp[bot.dir === 1 ? "right" : "left"] = true;
     }
     return;
   }
 
-  if (bot.y > 20 && (bot.x - (homeX - forwardDir * 140)) * forwardDir < 0 && bot.dir === -forwardDir) {
+  if (bot.y > 20 && (bot.x - (homeX - forwardDir * 420)) * forwardDir < 0 && bot.dir === -forwardDir) {
     ai.landingGoAround = true;
   }
 
@@ -5280,22 +5406,32 @@ function flyP47ToBaseAndLand(state, bot, ai, inp, homeX, forwardDir) {
     return;
   }
 
-  // Manage airspeed cleanly in Stage 1/2 (never stall, never trigger accidental U-turn)
-  const minGlide = AIRCRAFT_CONFIG.p47.minGlideSpeed;
-  if (bot.speed > minGlide + 45) {
-    inp[bot.dir === 1 ? "left" : "right"] = true;
-  } else if (bot.throttleOffTime > 0.55 || bot.speed < minGlide + 20) {
-    inp[bot.dir === 1 ? "right" : "left"] = true;
-  }
+  // Manage airspeed cleanly inside the Blue safe landing zone (never stall, never trigger accidental U-turn)
+  const cfg = AIRCRAFT_CONFIG.p47;
+  const safeMin = cfg.landingSafeMinSpeed ?? 330;
+  const safeMax = cfg.landingSafeMaxSpeed ?? 430;
+  const idealSpeed = (safeMin + safeMax) * 0.5;
+  const overPad = bot.x >= stripMinX + 60 && bot.x <= stripMaxX - 60;
 
-  const overPad = bot.x >= padMinX + 35 && bot.x <= padMaxX - 35;
-  if (overPad && bot.y <= 45) {
-    if (bot.vy < -32 || bot.pitch < -0.15) {
-      inp.up = true;
-    } else if (bot.vy > -16 && bot.y > 2) {
+  if (overPad && bot.y <= 55) {
+    if (bot.speed > safeMax - 15) {
+      inp[bot.dir === 1 ? "left" : "right"] = true;
+    } else if (bot.speed < safeMin + 15) {
+      inp[bot.dir === 1 ? "right" : "left"] = true;
+    }
+    if (bot.y <= 26) {
+      if (bot.pitch < 0.06) inp.up = true;
+    } else if (bot.vy > -45) {
       inp.down = true;
+    } else if (bot.pitch < -0.18) {
+      inp.up = true;
     }
   } else {
+    if (bot.speed > idealSpeed + 20) {
+      inp[bot.dir === 1 ? "left" : "right"] = true;
+    } else if (bot.throttleOffTime > 0.55 || bot.speed < idealSpeed - 20) {
+      inp[bot.dir === 1 ? "right" : "left"] = true;
+    }
     const distToEntry = Math.max(0, (bot.x - entryX) * forwardDir);
     const glideY = clamp(18 + distToEntry * 0.085, 18, 150);
     steerP47Altitude(bot, inp, glideY, { minY: 16, yTol: 10 });
@@ -5670,9 +5806,10 @@ function computeP47BotInput(state, bot) {
 
   const ai = ensureP47BotAi(bot);
   const cfg = AIRCRAFT_CONFIG.p47;
+  const liftoffSpeed = Math.max(cfg.takeoffSpeed, cfg.minGlideSpeed);
   const forwardDir = bot.team === "allied" ? 1 : -1;
   const front = computeHeliFrontline(state, bot.team);
-  const homeX = BASES[bot.team].padCenterX;
+  const homeX = BASES[bot.team].stripCenterX;
 
   // 1. Base refit & scramble check
   if (bot.landedAtBase) {
@@ -5693,6 +5830,18 @@ function computeP47BotInput(state, bot) {
       && bot.secondaryAmmo >= bot.maxSecondary;
 
     if (!canScramble && !readyToLaunch) {
+      if (!isOnFriendlyServiceZone(bot)) {
+        ai.rtbCommitted = true;
+        ai.rtbReason = bot.secondaryAmmo < bot.maxSecondary ? "ammo" : "hp";
+        const dxToCenter = homeX - bot.x;
+        const desiredDir = dxToCenter >= 0 ? 1 : -1;
+        const targetTaxiSpeed = clamp(Math.abs(dxToCenter) * 0.75, 45, 110);
+        if (bot.dir !== desiredDir || bot.speed > targetTaxiSpeed + 10) {
+          inp[bot.dir === 1 ? "left" : "right"] = true;
+        } else if (bot.speed < targetTaxiSpeed - 10) {
+          inp[bot.dir === 1 ? "right" : "left"] = true;
+        }
+      }
       return inp;
     }
 
@@ -5701,7 +5850,7 @@ function computeP47BotInput(state, bot) {
     ai.landingGoAround = false;
     ai.strafePhase = "approach";
     steerP47Heading(bot, inp, forwardDir);
-    if (bot.speed >= cfg.takeoffSpeed) inp.up = true;
+    if (bot.speed >= liftoffSpeed) inp.up = true;
     return inp;
   }
 
@@ -5713,7 +5862,7 @@ function computeP47BotInput(state, bot) {
       return inp;
     }
     steerP47Heading(bot, inp, bot.dir);
-    if (bot.speed >= cfg.takeoffSpeed) inp.up = true;
+    if (bot.speed >= liftoffSpeed) inp.up = true;
     return inp;
   }
 
@@ -5840,6 +5989,7 @@ export function createNetworkSnapshot(state, eventsOverride = null) {
     winner: state.winner,
     matchMode: state.matchMode,
     botsEnabled: state.botsEnabled,
+    botAircraft: state.botAircraft || "auto",
     autoProduction: { ...(state.autoProduction || { allied: false, enemy: false }) },
     autoProdCooldown: { ...(state.autoProdCooldown || { allied: 0, enemy: 0 }) },
     autoProdCounter: { ...(state.autoProdCounter || { allied: 0, enemy: 0 }) },
@@ -5994,12 +6144,11 @@ export function stepSimulation(state, inputsByPlayer = {}) {
     if (!player.alive) {
       player.respawnTicks -= 1;
       if (player.respawnTicks <= 0) {
-        const base = BASES[player.team];
         const cfg = AIRCRAFT_CONFIG[player.aircraftType];
         player.alive = true;
         player.crashing = false;
         player.crashSlideTicks = 0;
-        player.x = base.padCenterX;
+        player.x = getBaseSpawnX(player.team, player.aircraftType);
         player.y = 0;
         player.vx = 0;
         player.vy = 0;
@@ -6022,6 +6171,7 @@ export function stepSimulation(state, inputsByPlayer = {}) {
         player.turnTimer = 0;
         player.turnDuration = cfg.turnDuration;
         player.landedAtBase = true;
+        player.inServiceZone = player.aircraftType === "heli";
         player.samWarningTicks = 0;
         player.aaWarningTicks = 0;
         player.botAi = null;
@@ -6043,18 +6193,7 @@ export function stepSimulation(state, inputsByPlayer = {}) {
       ? resolvedInputs[player.id]
       : (player.isBot && state.botsEnabled ? computeBotPilotInput(state, player) : {});
     resolvedInputs[player.id] = rawInput;
-    let aircraftInput = player.controllingV2Id ? {} : rawInput;
-    if (!player.controllingV2Id && player.aircraftType === "p47" && player.y <= 0.5) {
-      if (aircraftInput.up && !aircraftInput.left && !aircraftInput.right) {
-        aircraftInput = { ...aircraftInput, [player.dir >= 0 ? "right" : "left"]: true };
-      } else if ((aircraftInput.left || aircraftInput.right) && !aircraftInput.down && player.speed >= AIRCRAFT_CONFIG.p47.takeoffSpeed) {
-        aircraftInput = { ...aircraftInput, up: true };
-      }
-    } else if (!player.controllingV2Id && player.aircraftType === "heli" && player.y <= 2) {
-      if ((aircraftInput.left || aircraftInput.right) && !aircraftInput.down) {
-        aircraftInput = { ...aircraftInput, up: true };
-      }
-    }
+    const aircraftInput = player.controllingV2Id ? {} : rawInput;
     const status = player.aircraftType === "heli"
       ? updateHeli(player, aircraftInput, DT)
       : updateP47(state, player, aircraftInput, DT);
@@ -6065,8 +6204,9 @@ export function stepSimulation(state, inputsByPlayer = {}) {
     }
 
     player.landedAtBase = player.y <= 0.5 && isOnFriendlyPad(player) && Math.abs(player.vx) < 25;
-    if (player.landedAtBase) {
-      // Landing mid-raid (or rearming at pad) resets single-raid accuracy streak
+    player.inServiceZone = player.y <= 0.5 && isOnFriendlyServiceZone(player) && Math.abs(player.vx) < 25;
+    if (player.inServiceZone) {
+      // Landing mid-raid (or rearming in service zone) resets single-raid accuracy streak
       if ((player.raidShotsFired || 0) > 0 && (player.raidShotsFired || 0) < (player.raidRequiredShots || AIRCRAFT_CONFIG[player.aircraftType]?.maxSecondary || 8)) {
         resetPlayerRaidAccuracy(player);
       }

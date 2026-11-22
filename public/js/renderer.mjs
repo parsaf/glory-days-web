@@ -1,7 +1,9 @@
 import {
+  AIRCRAFT_CONFIG,
   BASES,
   CAMERA_CONFIG,
   CEILING_Y,
+  evaluateP47LandingSpeed,
   MAX_X,
   MIN_X,
   MISSILE_FUEL_DISTANCE,
@@ -67,6 +69,7 @@ export class SpriteBattlefieldRenderer {
     this.showUnitHealthBars = false;
     this.showHealthText = false;
     this.colorHealthBarsByHp = false;
+    this.forceLandingGauge = false;
   }
 
   clearEffects() {
@@ -130,6 +133,17 @@ export class SpriteBattlefieldRenderer {
           maxLife: 0.35,
           rearHit: false
         });
+        if (ev.onStrip && !ev.bounced && ev.damage > 0) {
+          const reason = ev.zone === "red_low" ? "TOO SLOW" : ev.zone === "red_high" ? "TOO FAST" : "CRASH";
+          this.floatingLabels.push({
+            x: ev.x,
+            y: 56,
+            text: `-${Math.round(ev.damage)} HP (${reason})`,
+            color: ev.zone === "fatal_low" || ev.zone === "fatal_high" ? "#ef4444" : "#fca5a5",
+            life: 1.8,
+            maxLife: 1.8
+          });
+        }
       } else if (ev.type === "civilians_rescued") {
         this.floatingLabels.push({
           x: BASES[ev.team]?.padCenterX || 0,
@@ -411,10 +425,20 @@ export class SpriteBattlefieldRenderer {
       const padMax = hq?.compactBase ? hqX + 110 : base.padMaxX + dx;
       const padLeft = this.worldToScreen(padMin, 0, w, groundScreenY).sx;
       const padRight = this.worldToScreen(padMax, 0, w, groundScreenY).sx;
-      this.drawLandingPad(padLeft, padRight, groundScreenY, z);
+      this.drawHeliPad(padLeft, padRight, groundScreenY, z);
 
       if (!hq?.compactBase) {
-        const sockX = side === "allied" ? padMax + 35 : padMin - 35;
+        const stripMin = base.stripMinX + dx;
+        const stripMax = base.stripMaxX + dx;
+        const stripLeft = this.worldToScreen(stripMin, 0, w, groundScreenY).sx;
+        const stripRight = this.worldToScreen(stripMax, 0, w, groundScreenY).sx;
+        this.drawLandingPad(stripLeft, stripRight, groundScreenY, z);
+
+        const patchLeft = this.worldToScreen(base.serviceMinX + dx, 0, w, groundScreenY).sx;
+        const patchRight = this.worldToScreen(base.serviceMaxX + dx, 0, w, groundScreenY).sx;
+        this.drawRunwayServicePatch(patchLeft, patchRight, groundScreenY, z, simTime);
+
+        const sockX = side === "allied" ? stripMax + 25 : stripMin - 25;
         this.drawAirfieldWindsock(sockX, side === "enemy", simTime, w, groundScreenY);
         this.drawGroundShadow(base.siloX + dx, 118, w, groundScreenY);
         this.drawSprite("v2_silo", base.siloX + dx, 0, RENDER_HEIGHTS.v2Silo, { team: side, flipX: side === "enemy" }, w, groundScreenY);
@@ -862,6 +886,92 @@ export class SpriteBattlefieldRenderer {
       ctx.textAlign = "left";
       ctx.globalAlpha = 1;
     }
+
+    this.drawLandingSpeedGauge(state, focusPlayer, w, h, groundScreenY);
+  }
+
+  drawLandingSpeedGauge(state, focusPlayer, w, h, groundScreenY) {
+    if (!focusPlayer || state.phase === "lobby") return;
+    if (focusPlayer.aircraftType !== "p47" || !focusPlayer.alive || focusPlayer.crashing || focusPlayer.y <= 0.5) return;
+
+    const base = BASES[focusPlayer.team] || BASES.allied;
+    const inApproachZone = focusPlayer.team === "enemy"
+      ? (focusPlayer.x >= base.stripMinX - 1100 && focusPlayer.x <= base.stripMaxX + 400 && focusPlayer.y <= 360)
+      : (focusPlayer.x >= base.stripMinX - 400 && focusPlayer.x <= base.stripMaxX + 1100 && focusPlayer.y <= 360);
+    if (!this.forceLandingGauge && !inApproachZone) return;
+
+    const cfg = AIRCRAFT_CONFIG.p47;
+    const evalRes = evaluateP47LandingSpeed(focusPlayer.speed, focusPlayer.maxHp, cfg);
+    const minNoseDownTol = cfg.landingMinNoseDownPitch ?? 0.06;
+    const noseSafe = (focusPlayer.pitch || 0) >= -minNoseDownTol;
+
+    const ctx = this.ctx;
+    const barW = 220;
+    const barH = 14;
+    const cx = w * 0.5;
+    const cy = Math.max(82, Math.min(h * 0.34, groundScreenY - 170));
+    const barX = cx - barW * 0.5;
+    const barY = cy - barH * 0.5;
+
+    ctx.save();
+    // Outer dark frame (matching OG sliding bar framing)
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(barX - 3, barY - 3, barW + 6, barH + 6);
+
+    // 5-zone color segments: Far-Red | Inner-Red | Center Blue | Inner-Red | Far-Red
+    const segments = [
+      { start: 0.00, end: 0.12, color: "#dc2626" },
+      { start: 0.12, end: 0.30, color: "#ef4444" },
+      { start: 0.30, end: 0.70, color: "#60a5fa" },
+      { start: 0.70, end: 0.88, color: "#ef4444" },
+      { start: 0.88, end: 1.00, color: "#dc2626" }
+    ];
+    for (const seg of segments) {
+      ctx.fillStyle = seg.color;
+      ctx.fillRect(barX + seg.start * barW, barY, (seg.end - seg.start) * barW, barH);
+    }
+
+    // Crisp dark divider ticks between zones (emphasizing outer fatal cutoffs)
+    for (const [frac, thick] of [[0.12, 3], [0.30, 2], [0.70, 2], [0.88, 3]]) {
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(barX + frac * barW - thick * 0.5, barY - 1, thick, barH + 2);
+    }
+
+    // Sliding black crosshair needle
+    const needleX = barX + evalRes.gaugePos * barW;
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(needleX - 3, barY - 7, 6, barH + 14);
+    ctx.fillStyle = "#020617";
+    ctx.fillRect(needleX - 2, barY - 6, 4, barH + 12);
+    ctx.fillRect(needleX - 7, cy - 2, 14, 4);
+
+    // Concise status & nose-attitude labels
+    let statusText = "SAFE LANDING";
+    let statusColor = "#93c5fd";
+    if (evalRes.zone === "fatal_low") {
+      statusText = "STALL CRASH";
+      statusColor = "#ef4444";
+    } else if (evalRes.zone === "red_low") {
+      statusText = "TOO SLOW";
+      statusColor = "#fca5a5";
+    } else if (evalRes.zone === "red_high") {
+      statusText = "TOO FAST";
+      statusColor = "#fca5a5";
+    } else if (evalRes.zone === "fatal_high") {
+      statusText = "OVERSPEED CRASH";
+      statusColor = "#ef4444";
+    }
+
+    ctx.textAlign = "center";
+    ctx.font = "800 10px ui-monospace, monospace";
+    this.drawOutlinedText(`LANDING SPEED • ${Math.round(focusPlayer.speed)} px/s`, cx, barY - 10, "#e2e8f0");
+    ctx.font = "900 11px ui-sans-serif, system-ui, sans-serif";
+    const noseText = noseSafe ? "NOSE UP ✓" : "NOSE DOWN — PULL ↑";
+    const noseColor = noseSafe ? "#86efac" : "#fde047";
+    this.drawOutlinedText(statusText, cx, barY + barH + 15, statusColor);
+    ctx.font = "800 10px ui-sans-serif, system-ui, sans-serif";
+    this.drawOutlinedText(noseText, cx, barY + barH + 28, noseColor);
+    ctx.restore();
   }
 
   drawOutlinedText(text, x, y, fillStyle, strokeStyle = "rgba(15, 23, 42, 0.88)", lineWidth = 2.6) {
@@ -1110,7 +1220,15 @@ export class SpriteBattlefieldRenderer {
       if (nearBunker) continue;
       const nearHq = ["allied", "enemy"].some((side) => {
         const hq = state.hqs?.[side];
-        return hq && !hq.hidden && Math.abs((hq.x ?? BASES[side].hqX) - prop.x) < 120;
+        if (!hq || hq.hidden) return false;
+        const base = BASES[side];
+        const hqX = hq.x ?? base.hqX;
+        if (Math.abs(hqX - prop.x) < 120) return true;
+        if (hq.compactBase) return false;
+        const dx = hqX - base.hqX;
+        const onHelipad = prop.x >= base.padMinX + dx - 40 && prop.x <= base.padMaxX + dx + 40;
+        const onStrip = prop.x >= base.stripMinX + dx - 40 && prop.x <= base.stripMaxX + dx + 40;
+        return onHelipad || onStrip;
       });
       if (nearHq) continue;
 
@@ -1179,6 +1297,41 @@ export class SpriteBattlefieldRenderer {
     ctx.restore();
   }
 
+  drawHeliPad(padLeft, padRight, groundScreenY, z) {
+    const padW = Math.max(0, padRight - padLeft);
+    if (padW <= 2) return;
+    const ctx = this.ctx;
+
+    // Soft sand shoulder shadow
+    ctx.fillStyle = "rgba(68, 44, 22, 0.34)";
+    ctx.fillRect(padLeft - 5, groundScreenY - 3 * z, padW + 10, 10 * z);
+
+    // Concrete helipad apron & surface
+    ctx.fillStyle = "#4b453d";
+    ctx.fillRect(padLeft, groundScreenY - 3 * z, padW, 7 * z);
+    ctx.fillStyle = "#6c655a";
+    ctx.fillRect(padLeft, groundScreenY - 6 * z, padW, 6 * z);
+
+    // Amber safety border ticks at pad edges
+    const edgeW = Math.max(3, 6 * z);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(padLeft + 2, groundScreenY - 6 * z, edgeW, 6 * z);
+    ctx.fillRect(padRight - edgeW - 2, groundScreenY - 6 * z, edgeW, 6 * z);
+
+    // Painted "H" helipad marker at pad center
+    const cx = (padLeft + padRight) * 0.5;
+    const cy = groundScreenY - 3 * z;
+    if (padW >= 24) {
+      ctx.save();
+      ctx.fillStyle = "rgba(248, 250, 252, 0.9)";
+      ctx.font = `900 ${Math.max(8, Math.round(10 * z))}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("H", cx, cy);
+      ctx.restore();
+    }
+  }
+
   drawLandingPad(padLeft, padRight, groundScreenY, z) {
     const padW = Math.max(0, padRight - padLeft);
     if (padW <= 2) return;
@@ -1203,13 +1356,119 @@ export class SpriteBattlefieldRenderer {
       ctx.fillRect(px, groundScreenY - 6 * z, 1, 6 * z);
     }
 
+    // Threshold piano-key markings at both runway ends
+    const keyW = Math.max(3, 5 * z);
+    const keyStep = Math.max(6, 9 * z);
+    const thresholdSpan = Math.min(padW * 0.12, 28 * z);
+    ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
+    for (let kx = padLeft + 4; kx + keyW < padLeft + thresholdSpan; kx += keyStep) {
+      ctx.fillRect(kx, groundScreenY - 5.5 * z, keyW, 5 * z);
+    }
+    for (let kx = padRight - 4 - keyW; kx > padRight - thresholdSpan; kx -= keyStep) {
+      ctx.fillRect(kx, groundScreenY - 5.5 * z, keyW, 5 * z);
+    }
+
     // Sun-faded amber centerline runway dashes
     ctx.fillStyle = "#e0ab3e";
     const dashW = Math.max(6, 16 * z);
     const dashStep = Math.max(14, 28 * z);
-    for (let dx = padLeft + 12; dx + dashW < padRight - 10; dx += dashStep) {
+    for (let dx = padLeft + thresholdSpan + 6; dx + dashW < padRight - thresholdSpan - 4; dx += dashStep) {
       ctx.fillRect(dx, groundScreenY - 3.5 * z, dashW, 2);
     }
+  }
+
+  drawRunwayServicePatch(patchLeft, patchRight, groundScreenY, z, simTime) {
+    const patchW = patchRight - patchLeft;
+    if (patchW <= 2 || patchRight < -40 || patchLeft > (this.lastViewW || 2000) + 40) return;
+    const ctx = this.ctx;
+
+    ctx.save();
+    // Contrasting reinforced service-bay tarmac slab flush on the runway
+    ctx.fillStyle = "#8a8275";
+    ctx.fillRect(patchLeft, groundScreenY - 6 * z, patchW, 6 * z);
+    ctx.fillStyle = "#5c554b";
+    ctx.fillRect(patchLeft, groundScreenY - 2 * z, patchW, 3 * z);
+
+    // Subtle painted hazard bay stripes along the apron edge
+    const stripeW = Math.max(4, 7 * z);
+    const stripeStep = Math.max(9, 15 * z);
+    ctx.fillStyle = "rgba(245, 158, 11, 0.55)";
+    for (let sx = patchLeft + 8; sx + stripeW < patchRight - 8; sx += stripeStep) {
+      ctx.fillRect(sx, groundScreenY - 2 * z, stripeW, 2 * z);
+    }
+
+    // Amber boundary bars marking exact service zone limits
+    const barW = Math.max(2, 3 * z);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(patchLeft, groundScreenY - 7 * z, barW, 8 * z);
+    ctx.fillRect(patchRight - barW, groundScreenY - 7 * z, barW, 8 * z);
+
+    // Raised edge airport strobe beacons (alternating amber/cyan flashes)
+    const edgePhase = Math.floor(simTime * 3.5) % 2;
+    for (let i = 0; i < 2; i++) {
+      const bx = i === 0 ? patchLeft + barW * 0.5 : patchRight - barW * 0.5;
+      const by = groundScreenY - 9 * z;
+      const lit = (i % 2) === edgePhase;
+      ctx.fillStyle = "#334155";
+      ctx.fillRect(bx - 1.5 * z, groundScreenY - 9 * z, 3 * z, 3 * z);
+      if (lit) {
+        const glowR = Math.max(6, 12 * z);
+        const grad = ctx.createRadialGradient(bx, by, 0, bx, by, glowR);
+        grad.addColorStop(0, "rgba(254, 240, 138, 0.95)");
+        grad.addColorStop(0.45, "rgba(245, 158, 11, 0.5)");
+        grad.addColorStop(1, "rgba(245, 158, 11, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(bx, by, glowR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fef9c3";
+        ctx.beginPath();
+        ctx.arc(bx, by, Math.max(1.8, 2.6 * z), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#78350f";
+        ctx.beginPath();
+        ctx.arc(bx, by, Math.max(1.4, 2 * z), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 5 flush inset chasing airport runway strobe lamps across the service patch
+    const lampCount = 5;
+    const chaseStep = Math.floor(simTime * 7) % (lampCount + 2);
+    for (let i = 0; i < lampCount; i++) {
+      const lx = patchLeft + ((i + 1) / (lampCount + 1)) * patchW;
+      const ly = groundScreenY - 5.5 * z;
+      const active = i === chaseStep || Math.abs(i - chaseStep) === 1;
+      ctx.fillStyle = "#1e293b";
+      ctx.beginPath();
+      ctx.arc(lx, ly, Math.max(2, 3 * z), 0, Math.PI * 2);
+      ctx.fill();
+
+      if (active) {
+        const bright = i === chaseStep;
+        const glowR = Math.max(5, (bright ? 11 : 7) * z);
+        const grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, glowR);
+        grad.addColorStop(0, bright ? "rgba(255, 255, 255, 0.98)" : "rgba(186, 230, 253, 0.75)");
+        grad.addColorStop(0.5, bright ? "rgba(56, 189, 248, 0.55)" : "rgba(56, 189, 248, 0.25)");
+        grad.addColorStop(1, "rgba(56, 189, 248, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(lx, ly, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = bright ? "#ffffff" : "#bae6fd";
+        ctx.beginPath();
+        ctx.arc(lx, ly, Math.max(1.4, (bright ? 2.2 : 1.7) * z), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#475569";
+        ctx.beginPath();
+        ctx.arc(lx, ly, Math.max(1.2, 1.5 * z), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   drawGroundShadow(worldX, widthWorld, w, groundScreenY) {

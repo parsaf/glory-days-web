@@ -570,8 +570,12 @@ server.on("upgrade", (req, socket) => {
                 activeClient.callsign = updated.callsign;
               }
             }
-            if (cmd.matchMode || typeof cmd.botsEnabled === "boolean") {
-              configureMatch(room.state, { matchMode: cmd.matchMode, botsEnabled: cmd.botsEnabled });
+            if (cmd.matchMode || typeof cmd.botsEnabled === "boolean" || (room.state.phase === "lobby" && cmd.botAircraft)) {
+              configureMatch(room.state, {
+                matchMode: cmd.matchMode,
+                botsEnabled: cmd.botsEnabled,
+                botAircraft: room.state.phase === "lobby" ? cmd.botAircraft : undefined
+              });
             }
             if (typeof cmd.autoProduction === "boolean") {
               setAutoProduction(room.state, activeClient.team, cmd.autoProduction);
@@ -602,7 +606,11 @@ server.on("upgrade", (req, socket) => {
             launchSpecialWeapon(room.state, playerId, String(cmd.weapon || ""), { targetX: cmd.targetX });
             broadcastRoomSnapshot(room, room.state.events);
           } else if (cmd.type === "configureMatch") {
-            configureMatch(room.state, { matchMode: cmd.matchMode, botsEnabled: cmd.botsEnabled });
+            configureMatch(room.state, {
+              matchMode: cmd.matchMode,
+              botsEnabled: cmd.botsEnabled,
+              botAircraft: room.state.phase === "lobby" ? cmd.botAircraft : undefined
+            });
             broadcastRoomSnapshot(room, room.state.events);
           } else if (cmd.type === "restartMatch") {
             resetMatch(room.state);

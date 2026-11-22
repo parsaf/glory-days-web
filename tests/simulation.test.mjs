@@ -26,6 +26,7 @@ import {
   DEFAULT_P47_CONFIG,
   DEFAULT_UNIT_CONFIG,
   DEFENSE_CONFIG,
+  evaluateP47LandingSpeed,
   GRAVITY,
   GROUND_BEHAVIOR_CONFIG,
   HELI_MISSILE_BOOST_TICKS,
@@ -54,6 +55,8 @@ import {
   getGroundUnitSpeedMultiplier,
   handlePlayerRequisition,
   handlePlayerUtility,
+  isOnFriendlyPad,
+  isOnFriendlyServiceZone,
   launchSpecialWeapon,
   planSamInterception,
   reconcileClientState,
@@ -434,7 +437,7 @@ test("P-47 survivable ground touch bounces back up; fatal crash slides and destr
   // 1. Moderate hard landing on friendly airstrip -> takes damage and bounces back up
   const state = createInitialState({ includePracticeTargets: false });
   const pStrip = addPlayer(state, "p1", "allied", "p47");
-  pStrip.x = BASES.allied.padCenterX;
+  pStrip.x = BASES.allied.stripCenterX;
   pStrip.y = 1;
   pStrip.speed = 340;
   pStrip.vx = 340;
@@ -551,9 +554,9 @@ test("Dev P-47 config tuning, 4-stage timers (throttleReleaseDelay, stallGlideDe
     assert.equal(p1.flightStage, 4, "Transitions to Stage 4 faster descent after stallGlideDelay");
     assert.ok(p1.pitch < -0.35, "Stage 4 deepens nose-down tilt");
 
-    // 3. Spawn on Runway places P-47 resting on friendly base pad at 0 speed
+    // 3. Spawn on Runway places P-47 resting on friendly landing strip at 0 speed
     assert.equal(spawnPlayerP47Test(state, "p1", "runway"), true);
-    assert.equal(p1.x, BASES.allied.padCenterX);
+    assert.equal(p1.x, BASES.allied.stripSpawnX);
     assert.equal(p1.y, 0);
     assert.equal(p1.speed, 0);
   } finally {
@@ -1095,7 +1098,7 @@ test("Phase 3 Lobby: holds match clock in lobby, applies team/aircraft/callsign 
   assert.equal(updated.aircraftType, "p47");
   assert.equal(updated.callsign, "ACE");
   assert.equal(updated.ready, true);
-  assert.equal(updated.x, BASES.enemy.padCenterX);
+  assert.equal(updated.x, BASES.enemy.stripSpawnX);
 
   const alliedCount = Object.values(state.players).filter((p) => p.team === "allied").length;
   const enemyCount = Object.values(state.players).filter((p) => p.team === "enemy").length;
@@ -1119,33 +1122,42 @@ test("Phase 3 Lobby: holds match clock in lobby, applies team/aircraft/callsign 
   assert.equal(state.players.p1.ready, false);
 });
 
-test("Single-arrow takeoff assists & liftoff reconciliation allow immediate takeoff on P-47 and Helicopter", () => {
-  // 1. P-47 takes off when holding ArrowUp alone from standstill on pad
+test("No synthetic takeoff assists: P-47 and Helicopter obey exact user inputs plus liftoff reconciliation", () => {
+  // 1. Holding Up alone on grounded P-47 does NOT inject thrust or lift off
   const sUp = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pUp = addPlayer(sUp, "p1", "allied", "p47");
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 90; i++) {
     stepSimulation(sUp, { p1: { up: true } });
   }
-  assert.ok(pUp.speed >= AIRCRAFT_CONFIG.p47.takeoffSpeed, "P-47 builds speed when holding Up alone");
-  assert.ok(pUp.y > 4, "P-47 lifts off runway when holding Up alone");
-  assert.ok(pUp.x > BASES.allied.padCenterX + 40, "P-47 moves forward during Up-only takeoff");
+  assert.equal(pUp.speed, 0, "Holding Up alone on runway without thrust builds zero speed");
+  assert.equal(pUp.y, 0, "Holding Up alone on runway without thrust does not lift off");
+  assert.equal(pUp.x, BASES.allied.stripSpawnX, "Plane remains parked when holding Up alone");
 
-  // 2. P-47 auto-lifts off when holding ArrowRight alone once takeoffSpeed is reached
+  // 2. Holding Right alone rolls past minGlideSpeed without lifting off; Right + Up lifts off cleanly
   const sRight = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pRight = addPlayer(sRight, "p1", "allied", "p47");
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 120; i++) {
     stepSimulation(sRight, { p1: { right: true } });
   }
-  assert.ok(pRight.y > 4, "P-47 automatically lifts off when holding Right past takeoffSpeed");
+  assert.ok(pRight.speed >= AIRCRAFT_CONFIG.p47.minGlideSpeed, "P-47 accelerates past minGlideSpeed on runway with thrust");
+  assert.equal(pRight.y, 0, "P-47 stays on runway when holding Right alone without Up");
+  for (let i = 0; i < 10; i++) {
+    stepSimulation(sRight, { p1: { right: true, up: true } });
+  }
+  assert.ok(pRight.y > 4, "P-47 lifts off once Right + Up are held at >= minGlideSpeed");
 
-  // 3. Helicopter lifts into hover and moves horizontally when pressing ArrowRight alone on pad
+  // 3. Holding Right alone on grounded Helicopter does NOT inject Up; Up + Right lifts off and moves forward
   const sHeli = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pHeli = addPlayer(sHeli, "p1", "allied", "heli");
   for (let i = 0; i < 30; i++) {
     stepSimulation(sHeli, { p1: { right: true } });
   }
-  assert.ok(pHeli.y > 4, "Helicopter lifts off pad when pressing Right alone");
-  assert.ok(pHeli.x > BASES.allied.padCenterX + 10, "Helicopter moves forward when pressing Right alone");
+  assert.equal(pHeli.y, 0, "Helicopter does not lift off pad when pressing Right alone");
+  for (let i = 0; i < 30; i++) {
+    stepSimulation(sHeli, { p1: { right: true, up: true } });
+  }
+  assert.ok(pHeli.y > 4, "Helicopter lifts off pad when pressing Up + Right");
+  assert.ok(pHeli.x > BASES.allied.padCenterX + 10, "Helicopter moves forward when pressing Up + Right");
 
   // 4. Stale grounded server snapshot does not pull just-launched local client back to y = 0
   const localSt = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -2286,7 +2298,7 @@ test("Special weapon accuracy bonus unlocks on 100% single-raid enemy ground hit
     }
   }
   // Land at base & rearm 1 bomb -> breaks raid streak!
-  rJet.x = BASES.allied.padCenterX;
+  rJet.x = BASES.allied.stripCenterX;
   rJet.y = 0;
   rJet.vx = 0;
   rJet.speed = 0;
@@ -2868,6 +2880,7 @@ test("Home bases are immune to aircraft weapons/bombs, ignored by bot aircraft, 
 
   // Ground unit (Howitzer splash + direct hit) DOES damage Enemy HQ
   state.teamFunds.enemy = 0;
+  state.players = {};
   state.units = [];
   spawnGroundUnit(state, "allied", "howitzer", hqX - 250);
   for (let t = 0; t < 45; t++) stepSimulation(state, {});
@@ -4057,6 +4070,7 @@ test("Shared elevation-based camera gives identical zoom/framing across Chopper 
 
     const swapped = swapPlayerAircraft(state, "p1", "p47");
     assert.equal(swapped, true);
+    assert.equal(player.x, BASES.allied.stripSpawnX, "Swapping to P-47 relocates to landing strip spawn");
     renderer.updateCamera(player, 1 / 60);
     const after = {
       camX: renderer.camX,
@@ -4065,7 +4079,6 @@ test("Shared elevation-based camera gives identical zoom/framing across Chopper 
       groundScreenY: renderer.computeGroundScreenY(720, renderer.camY, renderer.camZoom)
     };
 
-    assert.ok(Math.abs(after.camX - before.camX) < 1e-6, "No camX jump on base swap");
     assert.ok(Math.abs(after.camY - before.camY) < 1e-6, "No camY jump on base swap");
     assert.ok(Math.abs(after.camZoom - before.camZoom) < 1e-6, "No camZoom jump on base swap");
     assert.ok(Math.abs(after.groundScreenY - before.groundScreenY) < 1e-6, "No groundScreenY jump on base swap");
@@ -4284,4 +4297,390 @@ test("AI bots (Chopper and P-47) share the same CEILING_Y flight envelope as pla
   evP47.landedAtBase = false;
   evP47.botAi = { mode: "evade", evadePattern: "climb_break", evadeTicks: 10, evadeCooldown: 0 };
   assert.equal(computeBotPilotInput(sEv, evP47).up, true, "P-47 evade climb commands up at CEILING_Y - 30");
+});
+
+test("Lobby bot aircraft selector chooses 1v1 bot starting craft and persists across start/reset/snapshots", () => {
+  const state = createInitialState({ phase: "lobby", matchMode: "1v1", botsEnabled: true });
+  addPlayer(state, "h1", "allied", "p47", { isBot: false, callsign: "YOU" });
+  syncBotPlayers(state);
+
+  assert.equal(state.botAircraft, "auto");
+  assert.equal(state.players.bot_enemy_1.aircraftType, "heli");
+
+  configureMatch(state, { botAircraft: "p47" });
+  assert.equal(state.botAircraft, "p47");
+  assert.equal(state.players.bot_enemy_1.aircraftType, "p47", "Enemy 1v1 bot immediately switches to P-47 in lobby");
+  assert.equal(state.players.bot_enemy_1.x, BASES.enemy.stripSpawnX, "Switched bot moves to enemy runway");
+
+  const snap = createNetworkSnapshot(state);
+  assert.equal(snap.botAircraft, "p47", "Network snapshot preserves botAircraft setting");
+
+  startMatch(state);
+  assert.equal(state.players.bot_enemy_1.aircraftType, "p47", "Bot keeps P-47 when match launches");
+
+  configureMatch(state, { botAircraft: "heli" });
+  assert.equal(state.botAircraft, "p47", "botAircraft cannot be changed while match is playing");
+  assert.equal(state.players.bot_enemy_1.aircraftType, "p47", "Bot keeps P-47 while match is playing");
+
+  resetMatch(state, { botAircraft: "heli" });
+  assert.equal(state.botAircraft, "p47", "Rematch outside lobby preserves existing botAircraft");
+  assert.equal(state.players.bot_enemy_1.aircraftType, "p47", "Bot keeps P-47 after rematch reset");
+
+  returnToLobby(state);
+  configureMatch(state, { botAircraft: "heli" });
+  assert.equal(state.players.bot_enemy_1.aircraftType, "heli", "Enemy bot switches back to Helicopter when selected in lobby");
+  assert.equal(state.players.bot_enemy_1.x, BASES.enemy.padCenterX, "Switched heli bot moves to enemy helipad");
+});
+
+test("Separated Helipad and Plane Landing Strip behind base serve respective aircraft exclusively", () => {
+  for (const side of ["allied", "enemy"]) {
+    const base = BASES[side];
+    if (side === "allied") {
+      assert.ok(base.stripMaxX < base.hqX, "Allied runway lies behind Allied HQ");
+      assert.ok(base.padMinX > base.hqX, "Allied helipad lies forward of Allied HQ");
+    } else {
+      assert.ok(base.stripMinX > base.hqX, "Enemy runway lies behind Enemy HQ");
+      assert.ok(base.padMaxX < base.hqX, "Enemy helipad lies forward of Enemy HQ");
+    }
+    const stripLen = base.stripMaxX - base.stripMinX;
+    const minSpeed = AIRCRAFT_CONFIG.p47.minGlideSpeed;
+    const takeoffDist = (minSpeed * minSpeed) / (2 * AIRCRAFT_CONFIG.p47.groundAccelRate);
+    const landingRollDist = (minSpeed * minSpeed) / (2 * AIRCRAFT_CONFIG.p47.groundFriction);
+    assert.ok(stripLen >= takeoffDist * 3, `Runway (${stripLen}px) >= 3x takeoff roll (${takeoffDist.toFixed(1)}px)`);
+    assert.ok(stripLen >= landingRollDist * 3, `Runway (${stripLen}px) >= 3x landing roll (${landingRollDist.toFixed(1)}px)`);
+  }
+
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const heli = addPlayer(state, "h1", "allied", "heli");
+  const plane = addPlayer(state, "p1", "allied", "p47");
+
+  assert.equal(isOnFriendlyPad(heli), true);
+  assert.equal(isOnFriendlyPad(plane), true);
+  assert.equal(heli.x, BASES.allied.padCenterX);
+  assert.equal(plane.x, BASES.allied.stripSpawnX);
+
+  // Plane parked on helipad is NOT serviced; Heli parked on plane strip is NOT serviced
+  plane.x = BASES.allied.padCenterX;
+  plane.hp = 100;
+  plane.secondaryAmmo = 0;
+  heli.x = BASES.allied.stripCenterX;
+  heli.hp = 150;
+  heli.secondaryAmmo = 0;
+  for (let t = 0; t < 40; t++) stepSimulation(state, { h1: {}, p1: {} });
+  assert.equal(plane.landedAtBase, false, "P-47 is not at base on helipad");
+  assert.equal(plane.hp, 100, "P-47 does not repair on helipad");
+  assert.equal(plane.secondaryAmmo, 0, "P-47 does not reload on helipad");
+  assert.equal(heli.landedAtBase, false, "Heli is not at base on plane runway");
+  assert.equal(heli.hp, 150, "Heli does not repair on plane runway");
+  assert.equal(heli.secondaryAmmo, 0, "Heli does not reload on plane runway");
+
+  // Moving each back to its own pad repairs/reloads and swapPlayerAircraft relocates cleanly
+  plane.x = BASES.allied.stripCenterX;
+  heli.x = BASES.allied.padCenterX;
+  for (let t = 0; t < 40; t++) stepSimulation(state, { h1: {}, p1: {} });
+  assert.equal(plane.landedAtBase, true);
+  assert.ok(plane.hp > 100 && plane.secondaryAmmo >= 1);
+  assert.equal(heli.landedAtBase, true);
+  assert.ok(heli.hp > 150 && heli.secondaryAmmo >= 1);
+
+  assert.equal(swapPlayerAircraft(state, "h1", "p47"), true);
+  assert.equal(heli.x, BASES.allied.stripSpawnX, "Swapping Heli -> P-47 moves to plane runway");
+  assert.equal(swapPlayerAircraft(state, "p1", "heli"), true);
+  assert.equal(plane.x, BASES.allied.padCenterX, "Swapping P-47 -> Heli moves to helipad");
+});
+
+test("P-47 slower ground accel, min-speed + Up liftoff, forgiving runway touchdown, and overrun ground damage", () => {
+  const cfg = AIRCRAFT_CONFIG.p47;
+  assert.ok(cfg.groundAccelRate < cfg.accelRate, "Ground acceleration is slower than flight acceleration");
+
+  // 1. Ground speed gain per tick is strictly slower than airborne throttle gain
+  const sCmp = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const groundJet = addPlayer(sCmp, "g1", "allied", "p47");
+  const airJet = addPlayer(sCmp, "a1", "allied", "p47");
+  airJet.x = 0;
+  airJet.y = 260;
+  airJet.speed = 300;
+  airJet.vx = 300;
+  airJet.landedAtBase = false;
+  stepSimulation(sCmp, { g1: { right: true }, a1: { right: true } });
+  const groundGain = groundJet.speed;
+  const airGain = airJet.speed - 300;
+  assert.ok(groundGain < airGain, `Ground accel gain (${groundGain.toFixed(2)}) < air accel gain (${airGain.toFixed(2)})`);
+
+  // 2. Below minGlideSpeed, holding Up + Right keeps P-47 rolling on runway; once >= minGlideSpeed, Up lifts off
+  const sTakeoff = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pTake = addPlayer(sTakeoff, "p1", "allied", "p47");
+  for (let t = 0; t < 60; t++) {
+    stepSimulation(sTakeoff, { p1: { right: true, up: true } });
+  }
+  assert.ok(pTake.speed < cfg.minGlideSpeed);
+  assert.equal(pTake.y, 0, "Holding Up below minimum flight speed does not lift off");
+
+  for (let t = 0; t < 60; t++) {
+    stepSimulation(sTakeoff, { p1: { right: true, up: true } });
+    if (pTake.y > 0) break;
+  }
+  assert.ok(pTake.speed >= cfg.minGlideSpeed, "Reached minimum flight speed");
+  assert.ok(pTake.y > 0, "Holding Up at >= minimum flight speed takes flight");
+
+  // 3. Overrunning the end of the landing strip without pulling Up deals ground contact damage
+  const sOver = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pOver = addPlayer(sOver, "p1", "allied", "p47");
+  pOver.x = BASES.allied.stripMaxX - 15;
+  pOver.speed = 320;
+  pOver.vx = 320;
+  for (let t = 0; t < 15; t++) {
+    stepSimulation(sOver, { p1: { right: true } });
+  }
+  assert.ok(pOver.x > BASES.allied.stripMaxX, "Plane rolled past end of landing strip");
+  assert.equal(pOver.y, 0, "Plane stays on ground during overrun without Up");
+  assert.ok(pOver.hp < pOver.maxHp, "Overrunning the runway inflicts ground contact damage");
+
+  // 4. Blue-zone runway touchdown at horizontal or nose-up pitch lands cleanly without bounce or damage
+  for (const touchPitch of [0, 0.40]) {
+    const sLand = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+    const pLand = addPlayer(sLand, "p1", "allied", "p47");
+    pLand.x = BASES.allied.stripCenterX;
+    pLand.y = 1;
+    pLand.dir = -1;
+    pLand.speed = 380;
+    pLand.vx = -380;
+    pLand.vy = -85;
+    pLand.pitch = touchPitch;
+    pLand.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+    pLand.landedAtBase = false;
+    stepSimulation(sLand, { p1: {} });
+    assert.equal(pLand.y, 0, `Blue-zone touchdown at pitch=${touchPitch} settles cleanly on runway`);
+    assert.equal(pLand.hp, pLand.maxHp, `Blue-zone touchdown at pitch=${touchPitch} deals zero damage`);
+  }
+});
+
+test("P-47 never gains elevation without thrust on tarmac or landing approach flare", () => {
+  const cfg = AIRCRAFT_CONFIG.p47;
+
+  // 1. Grounded on runway at flight speed (380) holding Up without forward thrust -> stays on ground
+  const sGround = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pGround = addPlayer(sGround, "p1", "allied", "p47");
+  pGround.x = BASES.allied.stripCenterX;
+  pGround.y = 0;
+  pGround.speed = 380;
+  pGround.vx = 380;
+  for (let t = 0; t < 10; t++) {
+    stepSimulation(sGround, { p1: { up: true } });
+    assert.equal(pGround.y, 0, "Holding Up on tarmac without thrust never lifts off");
+  }
+
+  // 2. Approaching runway off-throttle in Stage 2 (y=30), Stage 3, and Stage 4 -> Up raises nose without gaining altitude
+  for (const stageOffset of [0.2, cfg.throttleReleaseDelay + 0.2, cfg.throttleReleaseDelay + cfg.stallGlideDelay + 0.2]) {
+    const sFlare = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+    const pFlare = addPlayer(sFlare, "p1", "allied", "p47");
+    pFlare.dir = -1;
+    pFlare.x = BASES.allied.stripMaxX - 100;
+    pFlare.y = 30;
+    pFlare.speed = 380;
+    pFlare.vx = -380;
+    pFlare.vy = -25;
+    pFlare.pitch = -0.05;
+    pFlare.throttleOffTime = stageOffset;
+    pFlare.landedAtBase = false;
+    const startY = pFlare.y;
+    for (let t = 0; t < 15; t++) {
+      stepSimulation(sFlare, { p1: { up: true } });
+      if (pFlare.y <= 0) break;
+      assert.ok(pFlare.vy <= 0, `No positive climb velocity without thrust during flare (throttleOffTime=${stageOffset})`);
+    }
+    assert.ok(pFlare.y <= startY, `Altitude never increases without thrust during flare (throttleOffTime=${stageOffset})`);
+    assert.ok(pFlare.pitch >= -0.02, "Up arrow still rotates nose up cleanly for landing flare");
+  }
+});
+
+test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone speed scale", () => {
+  const cfg = AIRCRAFT_CONFIG.p47;
+
+  // 1. Any horizontal or nose-up pitch (0, +0.15, +maxPitch) in Blue zone lands with 0 damage
+  for (const pitch of [0, 0.15, cfg.maxPitch]) {
+    const s = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+    const p = addPlayer(s, "p1", "allied", "p47");
+    p.x = BASES.allied.stripCenterX;
+    p.y = 0.5;
+    p.dir = -1;
+    p.speed = 380;
+    p.vx = -380;
+    p.vy = -85;
+    p.pitch = pitch;
+    p.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+    p.landedAtBase = false;
+    stepSimulation(s, { p1: {} });
+    assert.equal(p.alive, true);
+    assert.equal(p.y, 0, `Blue-zone touchdown succeeds at pitch=${pitch}`);
+    assert.equal(p.hp, p.maxHp, `Blue-zone touchdown deals 0 damage at pitch=${pitch}`);
+  }
+
+  // 2. Nose-down pitch (-0.25) is rejected as a hard impact/bounce even at blue speed
+  const sNoseDown = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pNoseDown = addPlayer(sNoseDown, "p1", "allied", "p47");
+  pNoseDown.x = BASES.allied.stripCenterX;
+  pNoseDown.y = 0.5;
+  pNoseDown.dir = -1;
+  pNoseDown.speed = 380;
+  pNoseDown.vx = -380;
+  pNoseDown.vy = -120;
+  pNoseDown.pitch = -0.25;
+  pNoseDown.landedAtBase = false;
+  stepSimulation(sNoseDown, { p1: { down: true } });
+  assert.ok(pNoseDown.hp < pNoseDown.maxHp, "Nose-down touchdown is penalized");
+  assert.ok(pNoseDown.y > 0.5, "Nose-down impact bounces instead of settling");
+
+  // 3. Left Far-Red (265 px/s <= 275) explodes and kills player immediately
+  const sFatalLow = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pFatalLow = addPlayer(sFatalLow, "p1", "allied", "p47");
+  pFatalLow.x = BASES.allied.stripCenterX;
+  pFatalLow.y = 0.5;
+  pFatalLow.dir = -1;
+  pFatalLow.speed = 265;
+  pFatalLow.vx = -265;
+  pFatalLow.vy = -85;
+  pFatalLow.pitch = 0.1;
+  pFatalLow.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+  pFatalLow.landedAtBase = false;
+  stepSimulation(sFatalLow, { p1: {} });
+  assert.equal(pFatalLow.alive, false, "Left Far-Red touchdown explodes and kills plane");
+  assert.equal(pFatalLow.hp, 0);
+
+  // 4. Left Inner-Red (302.5 px/s midpoint of 275..330) deals ~25% maxHp proportional damage
+  const sRedLow = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pRedLow = addPlayer(sRedLow, "p1", "allied", "p47");
+  pRedLow.x = BASES.allied.stripCenterX;
+  pRedLow.y = 0.5;
+  pRedLow.dir = -1;
+  pRedLow.speed = 302.5;
+  pRedLow.vx = -302.5;
+  pRedLow.vy = -85;
+  pRedLow.pitch = 0.1;
+  pRedLow.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+  pRedLow.landedAtBase = false;
+  stepSimulation(sRedLow, { p1: {} });
+  assert.equal(pRedLow.alive, true);
+  assert.equal(pRedLow.y, 0, "Left Inner-Red touchdown settles on tarmac");
+  assert.ok(Math.abs((pRedLow.maxHp - pRedLow.hp) - pRedLow.maxHp * 0.25) <= 2, "Mid Left Inner-Red deals ~25% maxHp damage");
+
+  // 5. Right Inner-Red (495 px/s midpoint of 430..560) deals ~25% maxHp proportional damage
+  const sRedHigh = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pRedHigh = addPlayer(sRedHigh, "p1", "allied", "p47");
+  pRedHigh.x = BASES.allied.stripCenterX;
+  pRedHigh.y = 0.5;
+  pRedHigh.dir = -1;
+  pRedHigh.speed = 495;
+  pRedHigh.vx = -495;
+  pRedHigh.vy = -85;
+  pRedHigh.pitch = 0.1;
+  pRedHigh.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+  pRedHigh.landedAtBase = false;
+  stepSimulation(sRedHigh, { p1: {} });
+  assert.equal(pRedHigh.alive, true);
+  assert.equal(pRedHigh.y, 0, "Right Inner-Red touchdown settles on tarmac");
+  assert.ok(Math.abs((pRedHigh.maxHp - pRedHigh.hp) - pRedHigh.maxHp * 0.25) <= 2, "Mid Right Inner-Red deals ~25% maxHp damage");
+
+  // 6. Right Far-Red (600 px/s >= 560) explodes and kills player immediately
+  const sFatalHigh = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pFatalHigh = addPlayer(sFatalHigh, "p1", "allied", "p47");
+  pFatalHigh.x = BASES.allied.stripCenterX;
+  pFatalHigh.y = 0.5;
+  pFatalHigh.dir = -1;
+  pFatalHigh.speed = 600;
+  pFatalHigh.vx = -600;
+  pFatalHigh.vy = -85;
+  pFatalHigh.pitch = 0.1;
+  pFatalHigh.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
+  pFatalHigh.landedAtBase = false;
+  stepSimulation(sFatalHigh, { p1: {} });
+  assert.equal(pFatalHigh.alive, false, "Right Far-Red touchdown explodes and kills plane");
+  assert.equal(pFatalHigh.hp, 0);
+
+  // 7. Gauge position mapping places slow left (< 0.30), safe center (0.30..0.70), fast right (> 0.70)
+  const gSlow = evaluateP47LandingSpeed(300, cfg.maxHp, cfg);
+  const gBlue = evaluateP47LandingSpeed(380, cfg.maxHp, cfg);
+  const gFast = evaluateP47LandingSpeed(500, cfg.maxHp, cfg);
+  assert.ok(gSlow.gaugePos < 0.30, `Slow gaugePos (${gSlow.gaugePos.toFixed(2)}) is left of blue zone`);
+  assert.ok(gBlue.gaugePos >= 0.30 && gBlue.gaugePos <= 0.70, `Safe gaugePos (${gBlue.gaugePos.toFixed(2)}) is inside blue zone`);
+  assert.ok(gFast.gaugePos > 0.70, `Fast gaugePos (${gFast.gaugePos.toFixed(2)}) is right of blue zone`);
+});
+
+test("Flight Lab landing scenario and landing speed-scale tuning schema work cleanly", () => {
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  addPlayer(state, "p1", "allied", "p47");
+  assert.equal(spawnPlayerP47Test(state, "p1", "landing"), true);
+  const p = state.players.p1;
+  assert.equal(p.dir, -1, "Allied landing scenario faces runway from approach east");
+  assert.ok(p.x > BASES.allied.stripMaxX, "Landing scenario spawns on final approach east of strip");
+  assert.ok(p.y > 0, "Landing scenario starts airborne on approach");
+
+  const schemaKeys = new Set(P47_TUNING_SCHEMA.flatMap((g) => g.items.map((i) => i.key)));
+  for (const key of [
+    "landingFatalLowSpeed",
+    "landingSafeMinSpeed",
+    "landingSafeMaxSpeed",
+    "landingFatalHighSpeed",
+    "landingMaxRedDamageFrac",
+    "landingMinNoseDownPitch",
+    "groundBrakeRate",
+    "groundFriction"
+  ]) {
+    assert.ok(schemaKeys.has(key), `P47_TUNING_SCHEMA exposes ${key}`);
+  }
+
+  try {
+    const tuned = updateP47Config({ landingSafeMinSpeed: 345, landingSafeMaxSpeed: 445 });
+    assert.equal(tuned.landingSafeMinSpeed, 345);
+    assert.equal(tuned.landingSafeMaxSpeed, 445);
+  } finally {
+    const reset = updateP47Config({ reset: true });
+    assert.equal(reset.landingSafeMinSpeed, DEFAULT_P47_CONFIG.landingSafeMinSpeed);
+    assert.equal(reset.landingSafeMaxSpeed, DEFAULT_P47_CONFIG.landingSafeMaxSpeed);
+  }
+});
+
+test("Runway center service patch (1.5x plane width) exclusively heals and rearms landed P-47", () => {
+  for (const side of ["allied", "enemy"]) {
+    const base = BASES[side];
+    const patchCenter = (base.serviceMinX + base.serviceMaxX) * 0.5;
+    const patchWidth = base.serviceMaxX - base.serviceMinX;
+    assert.equal(patchCenter, base.stripCenterX, `${side} service patch is centered on runway`);
+    assert.equal(patchWidth, 190, `${side} service patch is 190px (~1.5x P-47 rendered width)`);
+  }
+
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const plane = addPlayer(state, "p1", "allied", "p47");
+
+  // Park damaged, empty P-47 on runway OUTSIDE center service patch
+  plane.x = BASES.allied.stripSpawnX;
+  plane.hp = 90;
+  plane.secondaryAmmo = 0;
+  for (let t = 0; t < 45; t++) {
+    stepSimulation(state, { p1: {} });
+  }
+  assert.equal(plane.landedAtBase, true, "Plane parked on runway outside patch is still landedAtBase");
+  assert.equal(plane.inServiceZone, false, "Plane outside center patch is NOT inServiceZone");
+  assert.equal(isOnFriendlyServiceZone(plane), false);
+  assert.equal(plane.hp, 90, "Plane does not heal outside runway service patch");
+  assert.equal(plane.secondaryAmmo, 0, "Plane does not reload/refuel outside runway service patch");
+
+  // Also test the forward end of the runway (still outside patch)
+  plane.x = BASES.allied.stripMaxX - 100;
+  for (let t = 0; t < 45; t++) {
+    stepSimulation(state, { p1: {} });
+  }
+  assert.equal(plane.inServiceZone, false);
+  assert.equal(plane.hp, 90, "Forward runway end does not repair");
+  assert.equal(plane.secondaryAmmo, 0, "Forward runway end does not rearm");
+
+  // Move onto center flashing service patch -> heals HP and reloads bombs
+  plane.x = BASES.allied.stripCenterX;
+  for (let t = 0; t < 45; t++) {
+    stepSimulation(state, { p1: {} });
+  }
+  assert.equal(plane.inServiceZone, true, "Plane inside center patch is inServiceZone");
+  assert.equal(isOnFriendlyServiceZone(plane), true);
+  assert.ok(plane.hp > 90, `Plane repairs HP inside center patch (hp=${plane.hp.toFixed(1)})`);
+  assert.ok(plane.secondaryAmmo >= 1, `Plane reloads ordnance inside center patch (ammo=${plane.secondaryAmmo})`);
 });

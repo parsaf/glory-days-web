@@ -1,4 +1,4 @@
-import { DT, MAX_X, MIN_X } from "../../shared/constants.mjs";
+import { BOT_AIRCRAFT_MODES, DT, MAX_X, MIN_X } from "../../shared/constants.mjs";
 import {
   addPlayer,
   configureMatch,
@@ -84,6 +84,19 @@ function setMatchConfig(cfg) {
   }
 }
 
+function selectBotAircraft(botAircraft) {
+  if (state.phase !== "lobby") return;
+  if (!BOT_AIRCRAFT_MODES.includes(botAircraft)) return;
+  setMatchConfig({ botAircraft });
+}
+
+function cycleBotAircraft() {
+  if (state.phase !== "lobby") return;
+  const cur = state.botAircraft || "auto";
+  const next = BOT_AIRCRAFT_MODES[(BOT_AIRCRAFT_MODES.indexOf(cur) + 1) % BOT_AIRCRAFT_MODES.length];
+  selectBotAircraft(next);
+}
+
 function toggleAutoProduction() {
   audio.unlock();
   const lp = state.players[localPlayerId];
@@ -95,7 +108,9 @@ function toggleAutoProduction() {
     setAutoProduction(state, team, nextEnabled);
     dispatchEvents(state.events);
   }
-  hud.showToast(`AUTO TROOPS: ${nextEnabled ? "ON (INF, TANKS & AA)" : "OFF"}`, "info", 1800);
+  if (state.phase !== "lobby") {
+    hud.showToast(`AUTO TROOPS: ${nextEnabled ? "ON (INF, TANKS & AA)" : "OFF"}`, "info", 1800);
+  }
 }
 
 function launchSortie() {
@@ -112,6 +127,7 @@ function launchSortie() {
       callsign: typedCallsign || localP?.callsign,
       matchMode: state.matchMode,
       botsEnabled: state.botsEnabled,
+      botAircraft: state.botAircraft || "auto",
       autoProduction: Boolean(state.autoProduction?.[localP?.team || "allied"])
     }));
   } else {
@@ -175,6 +191,7 @@ hud.bindLobbyHandlers({
   onJoinRoom: joinRoom,
   onSelectMode: (matchMode) => setMatchConfig({ matchMode }),
   onToggleBots: () => setMatchConfig({ botsEnabled: !state.botsEnabled }),
+  onSelectBotAircraft: selectBotAircraft,
   onToggleAutoProduction: toggleAutoProduction,
   onCallsignChange: (callsign) => applyLobbyChoice({ callsign }),
   onSelectTeam: (team) => applyLobbyChoice({ team }),
@@ -242,13 +259,21 @@ const input = new KeyboardInput((action) => {
     const order = ["1v1", "2v2", "3v3"];
     const nextMode = order[(order.indexOf(state.matchMode || "1v1") + 1) % order.length];
     setMatchConfig({ matchMode: nextMode });
-    hud.showToast(`MODE: ${nextMode.toUpperCase()}`, "info", 1800);
+    if (state.phase !== "lobby") {
+      hud.showToast(`MODE: ${nextMode.toUpperCase()}`, "info", 1800);
+    }
     return;
   }
   if (action.type === "toggleBots") {
     const nextBots = !state.botsEnabled;
     setMatchConfig({ botsEnabled: nextBots });
-    hud.showToast(`AI BOTS: ${nextBots ? "ON" : "OFF"}`, "info", 1800);
+    if (state.phase !== "lobby") {
+      hud.showToast(`AI BOTS: ${nextBots ? "ON" : "OFF"}`, "info", 1800);
+    }
+    return;
+  }
+  if (action.type === "cycleBotAircraft") {
+    cycleBotAircraft();
     return;
   }
   if (action.type === "toggleAutoProduction") {

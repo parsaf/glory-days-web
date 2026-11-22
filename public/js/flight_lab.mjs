@@ -237,6 +237,7 @@ function clearTransientWorld() {
 function startScenario(mode, snapCamera = true) {
   activeScenario = mode;
   loopCooldown = 0;
+  renderer.forceLandingGauge = activeAircraft === "p47" && mode === "landing";
 
   for (const btn of scenButtons) {
     const match = btn.dataset.aircraft === activeAircraft && btn.dataset.scenario === mode;
@@ -1426,10 +1427,12 @@ function handleAutoLoop(player, dt) {
   const settledBrake = activeScenario === "brake" && (!player.alive || groundedStop);
   const settledCrash = activeScenario === "crash" && (!player.alive || groundedStop);
   const settledBounce = activeScenario === "bounce" && (!player.alive || groundedStop || (player.x > 650 && !player.crashing));
+  const settledLanding = activeScenario === "landing" && (!player.alive || groundedStop);
 
-  if (settledStall || settledBrake || settledCrash || settledBounce) {
+  if (settledStall || settledBrake || settledCrash || settledBounce || settledLanding) {
     loopCooldown += dt;
-    if (loopCooldown >= 0.75) {
+    const waitSec = activeScenario === "landing" ? 1.6 : 0.75;
+    if (loopCooldown >= waitSec) {
       startScenario(activeScenario, true);
     }
   }

@@ -247,6 +247,8 @@
       cursor: pointer;
     }
     .lobby-btn:hover { border-color: #94a3b8; color: #f8fafc; }
+    .lobby-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .lobby-btn:disabled:hover { border-color: #475569; color: #cbd5e1; }
     .lobby-btn.active {
       border-color: #f59e0b;
       background: rgba(245, 158, 11, 0.16);
@@ -665,6 +667,16 @@
             </div>
           </div>
 
+          <div class="lobby-row" style="justify-content:space-between;">
+            <div class="lobby-row">
+              <span style="font-size:11px;color:#94a3b8;font-weight:700;">AI BOT AIRCRAFT:</span>
+              <button class="lobby-btn bot-craft-btn" data-bot-craft="auto" type="button">Auto</button>
+              <button class="lobby-btn bot-craft-btn" data-bot-craft="heli" type="button">Helicopter</button>
+              <button class="lobby-btn bot-craft-btn" data-bot-craft="p47" type="button">P-47 Fighter</button>
+            </div>
+            <span id="lobby-bot-craft-note" style="font-size:11px;color:#94a3b8;">AI bots start with: AUTO (MIXED)</span>
+          </div>
+
           <div class="lobby-grid-2">
             <div id="lobby-panel-allied" class="lobby-panel">
               <div class="row">
@@ -703,7 +715,7 @@
 
           <div class="lobby-footer">
             <div style="font-size:11px;color:#94a3b8;">
-              <span class="kbd">←</span>/<span class="kbd">→</span> Team • <span class="kbd">1</span>/<span class="kbd">2</span> Aircraft • <span class="kbd">M</span> Mode • <span class="kbd">B</span> Bots • <span class="kbd">T</span> Auto Prod • <span class="kbd">Enter</span> Launch
+              <span class="kbd">←</span>/<span class="kbd">→</span> Team • <span class="kbd">1</span>/<span class="kbd">2</span> Aircraft • <span class="kbd">M</span> Mode • <span class="kbd">B</span> Bots • <span class="kbd">C</span> Bot Craft • <span class="kbd">T</span> Auto Prod • <span class="kbd">Enter</span> Launch
             </div>
             <div class="lobby-row">
               <button id="lobby-ready-btn" class="lobby-btn" type="button">READY</button>

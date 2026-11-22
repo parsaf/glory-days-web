@@ -1,14 +1,14 @@
 export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
 
-export const WORLD_WIDTH = 12000;
-export const MIN_X = -6000;
-export const MAX_X = 6000;
+export const MIN_X = -7400;
+export const MAX_X = 7400;
+export const WORLD_WIDTH = MAX_X - MIN_X; // 14800
 export const GROUND_Y = 0;
 export const CEILING_Y = 660;
 
-// P-47 straight missile fuel distance: exact 1/3 of map width
-export const MISSILE_FUEL_DISTANCE = WORLD_WIDTH / 3; // 4000m
+// P-47 straight missile fuel distance: 4000m
+export const MISSILE_FUEL_DISTANCE = 4000;
 export const GRAVITY = 380;
 
 // Unified air-to-air / SAM ordnance balance & Heli missile drop/boost mechanics
@@ -29,19 +29,31 @@ export const BASES = {
   allied: {
     team: "allied",
     hqX: -5400,
-    padMinX: -5680,
+    padMinX: -5320,
     padMaxX: -5040,
-    padCenterX: -5320,
-    siloX: -5760,
+    padCenterX: -5180,
+    stripMinX: -6740,
+    stripMaxX: -5540,
+    stripCenterX: -6140,
+    stripSpawnX: -6540,
+    serviceMinX: -6235,
+    serviceMaxX: -6045,
+    siloX: -6920,
     maxHp: 5000
   },
   enemy: {
     team: "enemy",
     hqX: 5400,
     padMinX: 5040,
-    padMaxX: 5680,
-    padCenterX: 5320,
-    siloX: 5760,
+    padMaxX: 5320,
+    padCenterX: 5180,
+    stripMinX: 5540,
+    stripMaxX: 6740,
+    stripCenterX: 6140,
+    stripSpawnX: 6540,
+    serviceMinX: 6045,
+    serviceMaxX: 6235,
+    siloX: 6920,
     maxHp: 5000
   }
 };
@@ -94,6 +106,9 @@ export const AIRCRAFT_CONFIG = {
     cruiseSpeed: 510,
     maxSpeed: 720,
     accelRate: 360,
+    groundAccelRate: 160,
+    groundBrakeRate: 360,
+    groundFriction: 180,
     throttleReleaseDelay: 1.1, // Stage 2 grace period lift duration (s)
     dragDecelRate: 220,
     brakeTapStep: 55,           // Speed shaved on each opposite-key tap (px/s)
@@ -110,9 +125,15 @@ export const AIRCRAFT_CONFIG = {
     diveGravityAccel: 0,
     stallSinkGravity: 85,       // Stage 3 slow descent rate (px/s)
     stage4SinkRate: 195,        // Stage 4 faster descent rate (px/s)
-    takeoffSpeed: 210,
-    safeLandingVy: 45,
-    safeLandingPitch: 0.26,
+    takeoffSpeed: 260,
+    safeLandingVy: 105,
+    safeLandingPitch: 0.32,
+    landingFatalLowSpeed: 275,
+    landingSafeMinSpeed: 330,
+    landingSafeMaxSpeed: 430,
+    landingFatalHighSpeed: 560,
+    landingMaxRedDamageFrac: 0.50,
+    landingMinNoseDownPitch: 0.06,
     bounceElasticity: 0.55,
     bounceBaseVy: 38,
     bounceSpeedRetention: 0.78,
@@ -140,6 +161,74 @@ export const AIRCRAFT_CONFIG = {
 
 export const DEFAULT_HELI_CONFIG = Object.freeze({ ...AIRCRAFT_CONFIG.heli });
 export const DEFAULT_P47_CONFIG = Object.freeze({ ...AIRCRAFT_CONFIG.p47 });
+
+export function evaluateP47LandingSpeed(speed, maxHp = AIRCRAFT_CONFIG.p47.maxHp, cfg = AIRCRAFT_CONFIG.p47) {
+  const safeMin = cfg.landingSafeMinSpeed ?? 330;
+  const safeMax = Math.max(safeMin + 10, cfg.landingSafeMaxSpeed ?? 430);
+  const fatalLow = Math.min(safeMin - 5, cfg.landingFatalLowSpeed ?? 275);
+  const fatalHigh = Math.max(safeMax + 5, cfg.landingFatalHighSpeed ?? 560);
+  const rawFrac = cfg.landingMaxRedDamageFrac ?? 0.50;
+  const maxRedFrac = rawFrac < 0.05 ? 0.05 : rawFrac > 0.95 ? 0.95 : rawFrac;
+
+  let zone = "blue";
+  let fatal = false;
+  let severity = 0;
+  let damage = 0;
+
+  if (speed <= fatalLow) {
+    zone = "fatal_low";
+    fatal = true;
+    severity = 1;
+    damage = maxHp;
+  } else if (speed < safeMin) {
+    zone = "red_low";
+    severity = (safeMin - speed) / (safeMin - fatalLow);
+    damage = severity * maxHp * maxRedFrac;
+  } else if (speed <= safeMax) {
+    zone = "blue";
+    severity = 0;
+    damage = 0;
+  } else if (speed < fatalHigh) {
+    zone = "red_high";
+    severity = (speed - safeMax) / (fatalHigh - safeMax);
+    damage = severity * maxHp * maxRedFrac;
+  } else {
+    zone = "fatal_high";
+    fatal = true;
+    severity = 1;
+    damage = maxHp;
+  }
+
+  const gaugeMin = Math.min(fatalLow - 25, (cfg.minGlideSpeed ?? 260) - 20);
+  const gaugeMax = Math.max(fatalHigh + 60, cfg.maxSpeed ?? 720);
+  let gaugePos = 0.5;
+  if (speed <= fatalLow) {
+    const span = Math.max(1, fatalLow - gaugeMin);
+    gaugePos = ((speed - gaugeMin) / span) * 0.12;
+  } else if (speed <= safeMin) {
+    gaugePos = 0.12 + ((speed - fatalLow) / Math.max(1, safeMin - fatalLow)) * 0.18;
+  } else if (speed <= safeMax) {
+    gaugePos = 0.30 + ((speed - safeMin) / Math.max(1, safeMax - safeMin)) * 0.40;
+  } else if (speed <= fatalHigh) {
+    gaugePos = 0.70 + ((speed - safeMax) / Math.max(1, fatalHigh - safeMax)) * 0.18;
+  } else {
+    const span = Math.max(1, gaugeMax - fatalHigh);
+    gaugePos = 0.88 + ((speed - fatalHigh) / span) * 0.12;
+  }
+  gaugePos = gaugePos < 0 ? 0 : gaugePos > 1 ? 1 : gaugePos;
+
+  return {
+    zone,
+    fatal,
+    severity,
+    damage,
+    gaugePos,
+    safeMin,
+    safeMax,
+    fatalLow,
+    fatalHigh
+  };
+}
 
 // Shared Camera Framing & Elevation FOV (identical for Chopper & P-47)
 export const CAMERA_CONFIG = {
@@ -338,6 +427,7 @@ export const P47_TUNING_SCHEMA = [
       { key: "minGlideSpeed", label: "Minimum Flight Speed", min: 80, max: 320, step: 5, unit: "px/s", desc: "Minimum airspeed floor for braking; reaching this allows opposite key to turn around." },
       { key: "takeoffSpeed", label: "Takeoff Speed", min: 80, max: 350, step: 5, unit: "px/s", desc: "Runway speed needed before Up lifts off." },
       { key: "accelRate", label: "Throttle Accel", min: 50, max: 700, step: 10, unit: "px/s²", desc: "Forward acceleration while holding throttle." },
+      { key: "groundAccelRate", label: "Runway Ground Accel", min: 50, max: 500, step: 10, unit: "px/s²", desc: "Runway rolling acceleration (slower than flight throttle)." },
       { key: "dragDecelRate", label: "Off-Throttle Coast Drag", min: 10, max: 450, step: 5, unit: "px/s²", desc: "Deceleration from top speed down to cruiseSpeed when not throttling." },
       { key: "brakeTapStep", label: "Opposite Tap Shave", min: 10, max: 150, step: 5, unit: "px/s", desc: "Instant speed shaved off on each tap of the opposite direction arrow key." },
       { key: "brakeDecelRate", label: "Opposite Hold Brake Rate", min: 40, max: 700, step: 10, unit: "px/s²", desc: "Continuous deceleration while holding the opposite direction key." },
@@ -380,6 +470,19 @@ export const P47_TUNING_SCHEMA = [
       { key: "bounceSpeedRetention", label: "Bounce Speed Kept", min: 0.2, max: 1.0, step: 0.02, unit: "×", desc: "Fraction of horizontal speed retained after bouncing." },
       { key: "crashSlideTicks", label: "Crash Slide Duration", min: 10, max: 180, step: 2, unit: "ticks", desc: "Max 60 Hz ticks the fatal wreck drags along the ground." },
       { key: "crashSlideDecel", label: "Crash Slide Friction", min: 40, max: 500, step: 10, unit: "px/s²", desc: "How fast the burning wreck slows while bulldozing units." }
+    ]
+  },
+  {
+    group: "Runway Landing & Speed Scale",
+    items: [
+      { key: "landingFatalLowSpeed", label: "Fatal Low Speed (Left Far-Red)", min: 180, max: 360, step: 5, unit: "px/s", desc: "Touchdown speed at or below this stalls out and explodes immediately." },
+      { key: "landingSafeMinSpeed", label: "Safe Zone Min Speed (Blue Left)", min: 220, max: 450, step: 5, unit: "px/s", desc: "Minimum runway touchdown speed for zero-damage Blue-zone landing." },
+      { key: "landingSafeMaxSpeed", label: "Safe Zone Max Speed (Blue Right)", min: 280, max: 550, step: 5, unit: "px/s", desc: "Maximum runway touchdown speed for zero-damage Blue-zone landing." },
+      { key: "landingFatalHighSpeed", label: "Fatal High Speed (Right Far-Red)", min: 400, max: 700, step: 5, unit: "px/s", desc: "Touchdown speed at or above this overspeed-explodes immediately." },
+      { key: "landingMaxRedDamageFrac", label: "Inner-Red Max Damage Ratio", min: 0.1, max: 0.9, step: 0.05, unit: "×HP", desc: "Max fraction of hull HP lost at the outer edge of the inner red warning zones." },
+      { key: "landingMinNoseDownPitch", label: "Horizontal Nose Tolerance", min: 0, max: 0.25, step: 0.01, unit: "rad", desc: "Max slight nose-down angle still accepted as horizontal (any nose-up angle is always safe)." },
+      { key: "groundBrakeRate", label: "Runway Brake Rate", min: 100, max: 700, step: 10, unit: "px/s²", desc: "Deceleration while holding opposite key on the tarmac." },
+      { key: "groundFriction", label: "Runway Coast Friction", min: 40, max: 400, step: 10, unit: "px/s²", desc: "Passive rolling deceleration on the landing strip with no throttle/brake." }
     ]
   },
   {
@@ -809,6 +912,8 @@ export const BUNKER_TUNING_SCHEMA = [
 // Phase 3 Multiplayer Match Modes & 20 Hz Network Snapshots
 export const SNAPSHOT_RATE = 20;
 export const SNAPSHOT_INTERVAL_TICKS = Math.round(TICK_RATE / SNAPSHOT_RATE); // 3 ticks (50ms)
+
+export const BOT_AIRCRAFT_MODES = ["auto", "heli", "p47"];
 
 export const MATCH_MODES = {
   "1v1": { id: "1v1", label: "1v1 Duel", teamSize: 1 },

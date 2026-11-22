@@ -42,6 +42,8 @@ export class TacticalHud {
     this.elLobbyRoomJoin = document.getElementById("lobby-room-join");
     this.elLobbyModeBtns = Array.from(document.querySelectorAll(".mode-btn"));
     this.elLobbyBotsBtn = document.getElementById("lobby-bots-btn");
+    this.elLobbyBotCraftBtns = Array.from(document.querySelectorAll(".bot-craft-btn"));
+    this.elLobbyBotCraftNote = document.getElementById("lobby-bot-craft-note");
     this.elLobbyAutoProdBtn = document.getElementById("lobby-autoprod-btn");
     this.elLobbyCallsign = document.getElementById("lobby-callsign");
     this.elLobbyPanelAllied = document.getElementById("lobby-panel-allied");
@@ -166,6 +168,12 @@ export class TacticalHud {
       handlers.onToggleBots?.();
       this.elLobbyBotsBtn.blur();
     });
+    for (const btn of this.elLobbyBotCraftBtns) {
+      btn.addEventListener("click", () => {
+        handlers.onSelectBotAircraft?.(btn.dataset.botCraft);
+        btn.blur();
+      });
+    }
     this.elLobbyAutoProdBtn?.addEventListener("click", () => {
       handlers.onToggleAutoProduction?.();
       this.elLobbyAutoProdBtn.blur();
@@ -263,6 +271,26 @@ export class TacticalHud {
       this.elLobbyBotsBtn.textContent = `AI BOTS: ${state.botsEnabled ? "ON" : "OFF"}`;
       this.elLobbyBotsBtn.classList.toggle("active", Boolean(state.botsEnabled));
     }
+    const botMode = state.botAircraft || "auto";
+    for (const btn of this.elLobbyBotCraftBtns) {
+      btn.classList.toggle("active", Boolean(state.botsEnabled) && btn.dataset.botCraft === botMode);
+      btn.disabled = !state.botsEnabled;
+    }
+    if (this.elLobbyBotCraftNote) {
+      if (!state.botsEnabled) {
+        this.elLobbyBotCraftNote.textContent = "AI bots disabled";
+        this.elLobbyBotCraftNote.style.color = "#64748b";
+      } else if (botMode === "p47") {
+        this.elLobbyBotCraftNote.textContent = "AI bots start with: P-47 FIGHTER";
+        this.elLobbyBotCraftNote.style.color = "#fde047";
+      } else if (botMode === "heli") {
+        this.elLobbyBotCraftNote.textContent = "AI bots start with: HELICOPTER";
+        this.elLobbyBotCraftNote.style.color = "#86efac";
+      } else {
+        this.elLobbyBotCraftNote.textContent = "AI bots start with: AUTO (MIXED)";
+        this.elLobbyBotCraftNote.style.color = "#94a3b8";
+      }
+    }
 
     const localP = state.players[localPlayerId];
     const localTeam = localP?.team || "allied";
@@ -306,7 +334,8 @@ export class TacticalHud {
             const tag = isLocal ? "YOU" : p.isBot ? "AI BOT" : p.ready ? "READY" : "PILOT";
             const tagColor = isLocal ? "#fde047" : p.isBot ? "#94a3b8" : p.ready ? "#4ade80" : "#cbd5e1";
             const craft = p.aircraftType === "p47" ? "P-47" : "HELI";
-            return `<div class="roster-slot"><span><strong>${this.escapeHtml(p.callsign || p.id)}</strong> <span style="color:#94a3b8;">(${craft})</span></span><span style="color:${tagColor};font-weight:800;font-size:10px;">${tag}</span></div>`;
+            const craftColor = p.aircraftType === "p47" ? "#fde047" : "#86efac";
+            return `<div class="roster-slot"><span><strong>${this.escapeHtml(p.callsign || p.id)}</strong> <span style="color:${craftColor};font-weight:700;">(${craft})</span></span><span style="color:${tagColor};font-weight:800;font-size:10px;">${tag}</span></div>`;
           })
           .join("");
       };
@@ -456,37 +485,51 @@ export class TacticalHud {
       }
 
       // Base pad passive indicator (no modal!)
-      this.elBaseBanner.style.display = p.alive && p.landedAtBase ? "block" : "none";
+      const showBaseBanner = Boolean(p.alive && p.landedAtBase);
+      this.elBaseBanner.style.display = showBaseBanner ? "block" : "none";
+      if (showBaseBanner) {
+        if (p.aircraftType === "p47") {
+          this.elBaseBanner.innerHTML = p.inServiceZone
+            ? `RUNWAY SERVICE ZONE — REPAIRING &amp; REARMING • PRESS <span class="kbd">Q</span> → <span class="kbd">0</span> TO SWAP AIRCRAFT`
+            : `LANDED ON RUNWAY — TAXI TO FLASHING CENTER PATCH TO REPAIR &amp; REARM • PRESS <span class="kbd">Q</span> → <span class="kbd">0</span> TO SWAP`;
+        } else {
+          this.elBaseBanner.innerHTML = `LANDED ON HELIPAD — REPAIRING &amp; REARMING • PRESS <span class="kbd">Q</span> → <span class="kbd">0</span> TO SWAP AIRCRAFT • <span class="kbd">E</span> / <span class="kbd">↓</span> LOAD/DROP TROOPS`;
+        }
+      }
     }
 
-    // Diegetic Tactical Alert Banner
+    // Diegetic Tactical Alert Banner (never render behind the lobby overlay)
     if (this.elTacticalAlert) {
-      let alertText = "";
-      let alertClass = "";
-      const p47Stalling = p?.aircraftType === "p47" && p?.alive && !p?.landedAtBase && (p?.flightStage >= 3 || (p?.y < 55 && p?.vy < -45));
-      if (b52Aiming?.active) {
-        alertText = `B-52 TARGETING (X: ${Math.round(b52Aiming.targetX)}m) — ←/→ MOVE • Z/S/ENTER LAUNCH • Q/ESC CANCEL`;
-        alertClass = "info";
-      } else if (p?.controllingV2Id) {
-        alertText = "STEERING V2 CRUISE MISSILE — ←/→ SPEED • ↑/↓ PITCH";
-        alertClass = "info";
-      } else if (p?.aaWarningTicks > 0) {
-        alertText = "INCOMING AA SAM — EVADE!";
-        alertClass = "";
-      } else if (p47Stalling) {
-        alertText = "STALL / DESCENDING — HOLD ←/→ THRUST";
-        alertClass = "";
-      } else if (this.toastMsg && performance.now() < this.toastUntil) {
-        alertText = this.toastMsg;
-        alertClass = this.toastVariant;
-      }
-
-      if (alertText) {
-        this.elTacticalAlert.textContent = alertText;
-        this.elTacticalAlert.className = alertClass;
-        this.elTacticalAlert.style.display = "block";
-      } else {
+      if (state.phase === "lobby") {
         this.elTacticalAlert.style.display = "none";
+      } else {
+        let alertText = "";
+        let alertClass = "";
+        const p47Stalling = p?.aircraftType === "p47" && p?.alive && !p?.landedAtBase && (p?.flightStage >= 3 || (p?.y < 55 && p?.vy < -45));
+        if (b52Aiming?.active) {
+          alertText = `B-52 TARGETING (X: ${Math.round(b52Aiming.targetX)}m) — ←/→ MOVE • Z/S/ENTER LAUNCH • Q/ESC CANCEL`;
+          alertClass = "info";
+        } else if (p?.controllingV2Id) {
+          alertText = "STEERING V2 CRUISE MISSILE — ←/→ SPEED • ↑/↓ PITCH";
+          alertClass = "info";
+        } else if (p?.aaWarningTicks > 0) {
+          alertText = "INCOMING AA SAM — EVADE!";
+          alertClass = "";
+        } else if (p47Stalling) {
+          alertText = "STALL / DESCENDING — HOLD ←/→ THRUST";
+          alertClass = "";
+        } else if (this.toastMsg && performance.now() < this.toastUntil) {
+          alertText = this.toastMsg;
+          alertClass = this.toastVariant;
+        }
+
+        if (alertText) {
+          this.elTacticalAlert.textContent = alertText;
+          this.elTacticalAlert.className = alertClass;
+          this.elTacticalAlert.style.display = "block";
+        } else {
+          this.elTacticalAlert.style.display = "none";
+        }
       }
     }
 
@@ -547,6 +590,18 @@ export class TacticalHud {
     // Ground & Bases
     ctx.fillStyle = "#1e293b";
     ctx.fillRect(0, h - 14, w, 14);
+    ctx.fillStyle = "#94a3b8";
+    for (const side of ["allied", "enemy"]) {
+      const base = BASES[side];
+      const sx1 = toRx(base.stripMinX);
+      const sx2 = toRx(base.stripMaxX);
+      ctx.fillRect(sx1, h - 15, Math.max(2, sx2 - sx1), 2);
+      const px1 = toRx(base.serviceMinX);
+      const px2 = toRx(base.serviceMaxX);
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(px1, h - 16, Math.max(3, px2 - px1), 3);
+      ctx.fillStyle = "#94a3b8";
+    }
     ctx.fillStyle = "#3b82f6";
     ctx.fillRect(toRx(BASES.allied.hqX) - 5, h - 24, 10, 10);
     ctx.fillStyle = "#ef4444";
