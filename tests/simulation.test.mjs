@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { SpriteBattlefieldRenderer } from "../public/js/renderer.mjs";
+import { persistLabConfigSection } from "../server/lab_config_store.mjs";
 import {
   AIRCRAFT_CONFIG,
   AIRCRAFT_ORDNANCE_DAMAGE,
@@ -4815,4 +4819,64 @@ test("Runway center service patch (1.5x plane width) exclusively heals and rearm
   assert.equal(isOnFriendlyServiceZone(plane), true);
   assert.ok(plane.hp > 90, `Plane repairs HP inside center patch (hp=${plane.hp.toFixed(1)})`);
   assert.ok(plane.secondaryAmmo >= 1, `Plane reloads ordnance inside center patch (ammo=${plane.secondaryAmmo})`);
+});
+
+test("Lab config store saves tuned configs to standalone JSON without touching shared/constants.mjs", () => {
+  const constantsPath = path.resolve("shared/constants.mjs");
+  const constantsBefore = fs.readFileSync(constantsPath, "utf8");
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "glory-days-lab-"));
+  const tempFile = path.join(tempDir, "saved-lab-configs.json");
+
+  try {
+    const p47Res = persistLabConfigSection("p47", {
+      ...AIRCRAFT_CONFIG.p47,
+      idleThrust: 12,
+      realisticAuthority: true
+    }, tempFile);
+    assert.equal(p47Res.ok, true);
+
+    const camRes = persistLabConfigSection("camera", {
+      ...CAMERA_CONFIG,
+      lowAltZoom: 1.12,
+      ignoredExtraField: 999
+    }, tempFile);
+    assert.equal(camRes.ok, true);
+
+    let saved = JSON.parse(fs.readFileSync(tempFile, "utf8"));
+    assert.ok(typeof saved.savedAt === "string" && saved.savedAt.length > 0);
+    assert.equal(saved.p47.idleThrust, 12);
+    assert.equal(saved.p47.realisticAuthority, true);
+    assert.equal("id" in saved.p47, false, "Non-schema metadata fields are filtered out");
+    assert.equal("hitRadius" in saved.p47, false);
+    assert.equal(saved.camera.lowAltZoom, 1.12);
+    assert.equal("ignoredExtraField" in saved.camera, false);
+
+    const heliRes = persistLabConfigSection("heli", {
+      ...AIRCRAFT_CONFIG.heli,
+      maxSpeedX: 400
+    }, tempFile);
+    assert.equal(heliRes.ok, true);
+
+    const groundPayload = {
+      behavior: { ...GROUND_BEHAVIOR_CONFIG, rearHitMultiplier: 2.0 },
+      units: { infantry: { ...UNIT_CONFIG.infantry, speed: 60 } },
+      bunker: { ...DEFENSE_CONFIG.bunker, maxHp: 1100 }
+    };
+    const groundRes = persistLabConfigSection("ground", groundPayload, tempFile);
+    assert.equal(groundRes.ok, true);
+
+    saved = JSON.parse(fs.readFileSync(tempFile, "utf8"));
+    assert.equal(saved.p47.idleThrust, 12, "Earlier p47 section is preserved when saving other sections");
+    assert.equal(saved.camera.lowAltZoom, 1.12, "Earlier camera section is preserved");
+    assert.equal(saved.heli.maxSpeedX, 400);
+    assert.equal("id" in saved.heli, false);
+    assert.equal(saved.ground.behavior.rearHitMultiplier, 2.0);
+    assert.equal(saved.ground.units.infantry.speed, 60);
+    assert.equal(saved.ground.bunker.maxHp, 1100);
+
+    const constantsAfter = fs.readFileSync(constantsPath, "utf8");
+    assert.equal(constantsAfter, constantsBefore, "shared/constants.mjs remains byte-for-byte untouched");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

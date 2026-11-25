@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AIRCRAFT_CONFIG, CAMERA_CONFIG, DT, SNAPSHOT_INTERVAL_TICKS } from "../shared/constants.mjs";
+import { DEFAULT_LAB_CONFIG_FILENAME, persistLabConfigSection } from "./lab_config_store.mjs";
 import {
   addPlayer,
   configureMatch,
@@ -34,6 +35,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const SHARED_DIR = path.join(ROOT, "shared");
+const LAB_CONFIG_PATH = path.join(ROOT, DEFAULT_LAB_CONFIG_FILENAME);
 const PORT = Number(process.env.PORT || 3000);
 
 const MIME_TYPES = {
@@ -119,135 +121,6 @@ function decodeWsFrames(buffer) {
   }
 
   return { messages, remaining: buffer.subarray(offset) };
-}
-
-function persistP47ConfigToFile(config) {
-  try {
-    const constantsPath = path.join(SHARED_DIR, "constants.mjs");
-    const src = fs.readFileSync(constantsPath, "utf8");
-    const startToken = "  p47: {\n";
-    const endToken = "\n  }\n};";
-    const startIdx = src.indexOf(startToken);
-    if (startIdx === -1) return false;
-    const endIdx = src.indexOf(endToken, startIdx);
-    if (endIdx === -1) return false;
-
-    const block = applyBlockPrimitives(src.slice(startIdx, endIdx + endToken.length), config);
-    const nextSrc = src.slice(0, startIdx) + block + src.slice(endIdx + endToken.length);
-    if (nextSrc !== src) {
-      fs.writeFileSync(constantsPath, nextSrc, "utf8");
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function applyBlockPrimitives(block, obj) {
-  let out = block;
-  for (const [key, val] of Object.entries(obj || {})) {
-    if (typeof val === "number" && Number.isFinite(val)) {
-      const re = new RegExp(`^(\\s*${key}:\\s*)(-?\\d+(?:\\.\\d+)?)`, "m");
-      out = out.replace(re, `$1${val}`);
-    } else if (typeof val === "boolean") {
-      const re = new RegExp(`^(\\s*${key}:\\s*)(true|false)`, "m");
-      out = out.replace(re, `$1${val}`);
-    } else if (key === "samSpeeds" && val && typeof val === "object") {
-      const { slow, medium, fast } = val;
-      if ([slow, medium, fast].every((n) => typeof n === "number" && Number.isFinite(n))) {
-        out = out.replace(
-          /^(\s*samSpeeds:\s*)\{[^}]*\}/m,
-          `$1{ slow: ${slow}, medium: ${medium}, fast: ${fast} }`
-        );
-      }
-    }
-  }
-  return out;
-}
-
-function replaceSourceBlock(src, startToken, endToken, transform) {
-  const startIdx = src.indexOf(startToken);
-  if (startIdx === -1) return src;
-  const endIdx = src.indexOf(endToken, startIdx + startToken.length);
-  if (endIdx === -1) return src;
-  const block = src.slice(startIdx, endIdx + endToken.length);
-  const nextBlock = transform(block);
-  return src.slice(0, startIdx) + nextBlock + src.slice(endIdx + endToken.length);
-}
-
-function persistHeliConfigToFile(config) {
-  try {
-    const constantsPath = path.join(SHARED_DIR, "constants.mjs");
-    const src = fs.readFileSync(constantsPath, "utf8");
-    const nextSrc = replaceSourceBlock(src, "export const AIRCRAFT_CONFIG = {\n", "\n};", (airSection) =>
-      replaceSourceBlock(airSection, "  heli: {\n", "\n  },", (sub) =>
-        applyBlockPrimitives(sub, config)
-      )
-    );
-    if (nextSrc !== src) {
-      fs.writeFileSync(constantsPath, nextSrc, "utf8");
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function persistCameraConfigToFile(config) {
-  try {
-    const constantsPath = path.join(SHARED_DIR, "constants.mjs");
-    const src = fs.readFileSync(constantsPath, "utf8");
-    const nextSrc = replaceSourceBlock(src, "export const CAMERA_CONFIG = {\n", "\n};", (block) =>
-      applyBlockPrimitives(block, config)
-    );
-    if (nextSrc !== src) {
-      fs.writeFileSync(constantsPath, nextSrc, "utf8");
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function persistGroundConfigToFile(config) {
-  try {
-    const constantsPath = path.join(SHARED_DIR, "constants.mjs");
-    const src = fs.readFileSync(constantsPath, "utf8");
-    let nextSrc = src;
-
-    if (config.behavior) {
-      nextSrc = replaceSourceBlock(nextSrc, "export const GROUND_BEHAVIOR_CONFIG = {\n", "\n};", (block) =>
-        applyBlockPrimitives(block, config.behavior)
-      );
-    }
-
-    if (config.units) {
-      nextSrc = replaceSourceBlock(nextSrc, "export const UNIT_CONFIG = {\n", "\n};", (unitSection) => {
-        let out = unitSection;
-        for (const [unitId, unitCfg] of Object.entries(config.units)) {
-          out = replaceSourceBlock(out, `  ${unitId}: {\n`, "\n  }", (sub) =>
-            applyBlockPrimitives(sub, unitCfg)
-          );
-        }
-        return out;
-      });
-    }
-
-    if (config.bunker) {
-      nextSrc = replaceSourceBlock(nextSrc, "export const DEFENSE_CONFIG = {\n", "\n};", (defSection) =>
-        replaceSourceBlock(defSection, "  bunker: {\n", "\n  }", (sub) =>
-          applyBlockPrimitives(sub, config.bunker)
-        )
-      );
-    }
-
-    if (nextSrc !== src) {
-      fs.writeFileSync(constantsPath, nextSrc, "utf8");
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function resolveStaticPath(urlPath) {
@@ -476,7 +349,7 @@ server.on("upgrade", (req, socket) => {
           if (cmd.type === "updateP47Config" && cmd.patch) {
             const config = updateP47Config(cmd.patch);
             if (cmd.persist === true) {
-              persistP47ConfigToFile(config);
+              persistLabConfigSection("p47", config, LAB_CONFIG_PATH);
             }
             const frame = encodeWsFrame(JSON.stringify({ type: "p47Config", config }));
             for (const c of allClients.values()) {
@@ -488,7 +361,7 @@ server.on("upgrade", (req, socket) => {
           if (cmd.type === "updateHeliConfig" && cmd.patch) {
             const config = updateHeliConfig(cmd.patch);
             if (cmd.persist === true) {
-              persistHeliConfigToFile(config);
+              persistLabConfigSection("heli", config, LAB_CONFIG_PATH);
             }
             const frame = encodeWsFrame(JSON.stringify({ type: "heliConfig", config }));
             for (const c of allClients.values()) {
@@ -500,7 +373,7 @@ server.on("upgrade", (req, socket) => {
           if (cmd.type === "updateCameraConfig" && cmd.patch) {
             const config = updateCameraConfig(cmd.patch);
             if (cmd.persist === true) {
-              persistCameraConfigToFile(config);
+              persistLabConfigSection("camera", config, LAB_CONFIG_PATH);
             }
             const frame = encodeWsFrame(JSON.stringify({ type: "cameraConfig", config }));
             for (const c of allClients.values()) {
@@ -512,7 +385,7 @@ server.on("upgrade", (req, socket) => {
           if (cmd.type === "updateGroundConfig" && cmd.patch) {
             const config = updateGroundConfig(cmd.patch);
             if (cmd.persist === true) {
-              persistGroundConfigToFile(config);
+              persistLabConfigSection("ground", config, LAB_CONFIG_PATH);
             }
             const frame = encodeWsFrame(JSON.stringify({ type: "groundConfig", config }));
             for (const c of allClients.values()) {

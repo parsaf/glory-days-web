@@ -658,7 +658,7 @@ elSaveBtn.addEventListener("click", () => {
   syncWsConfig(collectCleanConfig(), true);
   saveCameraConfigLocally();
   syncWsCameraConfig(collectCleanCameraConfig(), true);
-  elSaveBtn.textContent = "Saved!";
+  elSaveBtn.textContent = wsConnected ? "Saved JSON!" : "Saved Local!";
   setTimeout(() => { elSaveBtn.textContent = "Save Config"; }, 1200);
   elSaveBtn.blur();
 });

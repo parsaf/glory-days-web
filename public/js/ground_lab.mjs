@@ -2039,7 +2039,7 @@ const elSaveBtn = document.getElementById("lab-save-btn");
 elSaveBtn.addEventListener("click", () => {
   saveConfigLocally();
   syncWsConfig(getGroundConfigSnapshot(), true);
-  elSaveBtn.textContent = "Saved!";
+  elSaveBtn.textContent = wsConnected ? "Saved JSON!" : "Saved Local!";
   setTimeout(() => { elSaveBtn.textContent = "Save Config"; }, 1200);
   elSaveBtn.blur();
 });
