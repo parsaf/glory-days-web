@@ -32,7 +32,7 @@ import {
 import { KeyboardInput } from "./input.mjs";
 import { SpriteBattlefieldRenderer } from "./renderer.mjs";
 
-const P47_STORAGE_KEY = "glory_days_p47_config_v2";
+const P47_STORAGE_KEY = "glory_days_p47_config_v5";
 const HELI_STORAGE_KEY = "glory_days_heli_config_v1";
 const CAMERA_STORAGE_KEY = "glory_days_camera_config_v2";
 const PLAYER_ID = "lab_pilot";
@@ -79,6 +79,8 @@ const elGroups = document.getElementById("lab-groups");
 const elAutoThrottle = document.getElementById("opt-auto-throttle");
 const elLblAutoThrottle = document.getElementById("lbl-auto-throttle");
 const elWrapAutoThrottle = document.getElementById("wrap-auto-throttle");
+const elWrapRealisticAuth = document.getElementById("wrap-realistic-auth");
+const elRealisticAuth = document.getElementById("opt-realistic-auth");
 const elAutoLoop = document.getElementById("opt-auto-loop");
 const elShowOverlay = document.getElementById("opt-show-overlay");
 const elSimSpeed = document.getElementById("opt-sim-speed");
@@ -97,7 +99,6 @@ const elTelemetryHeli = document.getElementById("telemetry-heli");
 const elSpecReadout = document.getElementById("spec-readout");
 const elSpecFill = document.getElementById("spec-fill");
 const elSpecNeedle = document.getElementById("spec-needle");
-const elPinMinGlide = document.getElementById("pin-min-glide");
 const elPinTakeoff = document.getElementById("pin-takeoff");
 const elPinCruise = document.getElementById("pin-cruise");
 const elLiftPct = document.getElementById("lift-pct");
@@ -325,22 +326,17 @@ function selectAircraft(aircraftType) {
   elLblAutoThrottle.textContent = isHeli ? "Auto-Hover" : "Auto-Throttle";
   elWrapAutoThrottle.title = isHeli
     ? "Hold steady altitude hands-free using collective thrust"
-    : "Maintain full Stage 1 throttle hands-free at cruise/max speed";
+    : "Maintain full throttle hands-free";
+  if (elWrapRealisticAuth) {
+    elWrapRealisticAuth.style.display = isHeli ? "none" : "flex";
+  }
+  if (elRealisticAuth) {
+    elRealisticAuth.checked = Boolean(AIRCRAFT_CONFIG.p47.realisticAuthority);
+  }
 
   buildControls();
   const nextScenario = prevScenario === "high_alt" ? "high_alt" : (isHeli ? "hover" : "stall");
   startScenario(nextScenario, true);
-}
-
-function computeStageLift(p, cfg = AIRCRAFT_CONFIG.p47) {
-  const stage = p.flightStage || 1;
-  if (stage === 1) return 1;
-  if (stage === 2) {
-    const graceDur = Math.max(0.05, cfg.throttleReleaseDelay);
-    const ratio = clamp((p.throttleOffTime || 0) / graceDur, 0, 1);
-    return 1 - ratio * 0.65;
-  }
-  return 0;
 }
 
 function adaptLiveHeliToParam(key, val) {
@@ -395,54 +391,12 @@ function adaptLiveP47ToParam(key, val) {
     p.turnDuration = Math.max(0.05, val);
   } else if (key === "cruiseSpeed" && (elAutoThrottle.checked || activeScenario === "cruise" || activeScenario === "brake" || activeScenario === "weapons")) {
     p.speed = clamp(val, 0, cfg.maxSpeed);
+    p.vx = p.dir * p.speed * Math.cos(p.pitch || 0);
   } else if (key === "maxSpeed" && p.speed > val) {
     p.speed = val;
-  } else if (key === "minGlideSpeed" && p.speed < val && p.y > 1) {
-    p.speed = val;
-  }
-
-  const stage = p.flightStage || 1;
-  const baseSnap = input.getSnapshot();
-
-  if (stage === 3) {
-    if (baseSnap.up) p.pitch = cfg.stage3UpPitch;
-    else if (!baseSnap.down) p.pitch = cfg.glidePitch;
-    p.effectivePitch = clamp(p.pitch, -cfg.maxPitch, cfg.maxPitch);
-    const extraDown = p.pitch < cfg.glidePitch ? (cfg.glidePitch - p.pitch) * p.speed * 0.6 : 0;
-    p.stallVy = cfg.stallSinkGravity + extraDown;
-    if (p.y > 0.5 && p.turnTimer === 0) {
-      p.vx = p.dir * p.speed * Math.cos(p.effectivePitch);
-      p.vy = -p.stallVy;
-    }
-    return;
-  }
-
-  if (stage === 4) {
-    const targetDown = cfg.maxDivePitch;
-    if (baseSnap.up) p.pitch = cfg.stage4UpPitch;
-    else p.pitch = targetDown;
-    p.effectivePitch = clamp(p.pitch, Math.min(-cfg.maxPitch, targetDown), cfg.maxPitch);
-    p.stallVy = cfg.stage4SinkRate;
-    if (p.y > 0.5 && p.turnTimer === 0) {
-      p.vx = p.dir * p.speed * Math.cos(p.effectivePitch);
-      p.vy = -p.stallVy;
-    }
-    return;
-  }
-
-  if (key === "maxPitch") {
+    p.vx = p.dir * p.speed * Math.cos(p.pitch || 0);
+  } else if (key === "maxPitch") {
     p.pitch = clamp(p.pitch, -val, val);
-  }
-
-  // Stage 1 / Stage 2 immediate kinematics update even when paused
-  const graceLift = stage === 2 ? 1 - clamp((p.throttleOffTime || 0) / Math.max(0.05, cfg.throttleReleaseDelay), 0, 1) * 0.35 : 1;
-  const waveVelY = Math.cos(p.wavePhase || 0) * cfg.sineAmpVel * graceLift;
-  const wavePitch = Math.cos(p.wavePhase || 0) * cfg.sinePitchAmp * graceLift;
-  p.stallVy = stage === 2 ? Math.pow(clamp((p.throttleOffTime || 0) / Math.max(0.05, cfg.throttleReleaseDelay), 0, 1), 2) * cfg.stallSinkGravity * 0.45 : 0;
-  p.effectivePitch = clamp(p.pitch + wavePitch, -cfg.maxPitch, cfg.maxPitch);
-  if (p.y > 0.5 && p.turnTimer === 0) {
-    p.vx = p.dir * p.speed * Math.cos(p.effectivePitch);
-    p.vy = p.speed * Math.sin(p.effectivePitch) + waveVelY - p.stallVy;
   }
 }
 
@@ -454,11 +408,18 @@ function adaptLiveAircraftToParam(key, val) {
 function syncControlMap(map, cfg) {
   for (const [key, entry] of map.entries()) {
     const val = cfg[key];
+    if (entry.checkbox) {
+      entry.checkbox.checked = Boolean(val);
+      continue;
+    }
     if (typeof val !== "number") continue;
     entry.range.value = String(clamp(val, entry.item.min, entry.item.max));
     if (document.activeElement !== entry.num) {
       entry.num.value = String(val);
     }
+  }
+  if (elRealisticAuth) {
+    elRealisticAuth.checked = Boolean(AIRCRAFT_CONFIG.p47.realisticAuthority);
   }
 }
 
@@ -490,6 +451,37 @@ function renderSchemaGroup(group, defaults, cfg, targetMap, onParamChange, heade
   for (const item of group.items) {
     const row = document.createElement("div");
     row.className = "tuner-row";
+
+    if (item.kind === "checkbox") {
+      const checkLabel = document.createElement("label");
+      checkLabel.className = "tuner-check-row";
+
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "tuner-label";
+      labelSpan.textContent = item.label;
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(cfg[item.key]);
+      checkbox.tabIndex = -1;
+      checkbox.addEventListener("change", () => {
+        onParamChange(item.key, checkbox.checked);
+        checkbox.blur();
+      });
+
+      checkLabel.appendChild(labelSpan);
+      checkLabel.appendChild(checkbox);
+
+      const desc = document.createElement("div");
+      desc.className = "tuner-desc";
+      desc.textContent = item.desc;
+
+      row.appendChild(checkLabel);
+      row.appendChild(desc);
+      list.appendChild(row);
+      targetMap.set(item.key, { checkbox, item });
+      continue;
+    }
 
     const labelWrap = document.createElement("div");
     labelWrap.className = "tuner-label-wrap";
@@ -576,6 +568,9 @@ function buildControls() {
       adaptLiveAircraftToParam(key, val);
       saveConfigLocally();
       syncWsConfig({ [key]: val });
+      if (key === "realisticAuthority" && elRealisticAuth) {
+        elRealisticAuth.checked = Boolean(val);
+      }
     });
   }
 
@@ -686,6 +681,17 @@ elSimSpeed.addEventListener("change", () => {
   if (val > 0) simSpeedBeforePause = val;
   elSimSpeed.blur();
 });
+
+if (elRealisticAuth) {
+  elRealisticAuth.addEventListener("change", () => {
+    const val = elRealisticAuth.checked;
+    updateP47Config({ realisticAuthority: val });
+    syncControlMap(controls, getActiveConfig());
+    saveConfigLocally("p47");
+    syncWsConfig({ realisticAuthority: val }, false, "p47");
+    elRealisticAuth.blur();
+  });
+}
 
 for (const cb of [elAutoThrottle, elAutoLoop, elShowOverlay]) {
   cb.addEventListener("change", () => cb.blur());
@@ -1107,11 +1113,13 @@ function renderPhysicsOverlay(ctx, player, baseSnap) {
     ctx.restore();
   };
 
-  drawRay(0, "rgba(148, 163, 184, 0.55)", true, 1, "0° (S4↑)");
+  drawRay(0, "rgba(148, 163, 184, 0.55)", true, 1, "0°");
   drawRay(cfg.maxPitch, "rgba(56, 189, 248, 0.4)", true, 1, `+${Math.round((cfg.maxPitch * 180) / Math.PI)}°`);
-  drawRay(cfg.stage3UpPitch, "rgba(34, 197, 94, 0.65)", true, 1.1, "S3↑");
-  drawRay(cfg.glidePitch, "rgba(245, 158, 11, 0.75)", true, 1.2, "S3↓");
-  drawRay(cfg.maxDivePitch, "rgba(239, 68, 68, 0.75)", true, 1.2, "S4/↓");
+  drawRay(-cfg.maxPitch, "rgba(239, 68, 68, 0.45)", true, 1, `-${Math.round((cfg.maxPitch * 180) / Math.PI)}°`);
+  drawRay(cfg.noseDroopTarget ?? -0.48, "rgba(245, 158, 11, 0.6)", true, 1.1, "DROOP");
+
+  const gamma = Math.atan2(player.vy || 0, Math.max(40, Math.abs(player.vx || 0)));
+  drawRay(gamma, "#38bdf8", true, 1.8, "γ");
 
   const effPitch = player.effectivePitch ?? player.pitch ?? 0;
   drawRay(effPitch, "#f8fafc", false, 2);
@@ -1130,8 +1138,16 @@ function renderPhysicsOverlay(ctx, player, baseSnap) {
     players: { [simPlayer.id]: simPlayer }
   };
 
-  const initialCat = simPlayer.crashing ? "crash" : `stage${simPlayer.flightStage || 1}`;
-  const points = [{ x: simPlayer.x, y: simPlayer.y, cat: initialCat, marker: null }];
+  const classifyP47Point = (p, crashNow, bouncedFlag) => {
+    if (p.crashing || crashNow) return "crash";
+    if (bouncedFlag && p.vy > -10) return "bounce";
+    if (p.turnTimer > 0 || (p.turnHoldProgress || 0) > 0.05) return "turn";
+    if ((p.throttle || 0) > 0.3 || p.speed > cfg.cruiseSpeed + 15) return "powered";
+    if (p.vy >= -20) return "flare";
+    return (p.pitch || 0) > 0 ? "slow_sink" : "fast_dive";
+  };
+
+  const points = [{ x: simPlayer.x, y: simPlayer.y, cat: classifyP47Point(simPlayer, false, false), marker: null }];
   let bouncedFlag = false;
 
   for (let i = 1; i <= 150; i++) {
@@ -1154,9 +1170,7 @@ function renderPhysicsOverlay(ctx, player, baseSnap) {
       if (simPlayer.vy < -15) bouncedFlag = false;
     }
 
-    let cat = `stage${simPlayer.flightStage || 1}`;
-    if (simPlayer.crashing || crashNow) cat = "crash";
-    else if (bouncedFlag && simPlayer.vy > -10) cat = "bounce";
+    const cat = classifyP47Point(simPlayer, crashNow, bouncedFlag);
 
     points.push({
       x: simPlayer.x,
@@ -1167,10 +1181,11 @@ function renderPhysicsOverlay(ctx, player, baseSnap) {
   }
 
   const colorMap = {
-    stage1: "#22c55e",
-    stage2: "#38bdf8",
-    stage3: "#f59e0b",
-    stage4: "#ef4444",
+    powered: "#22c55e",
+    flare: "#38bdf8",
+    slow_sink: "#f59e0b",
+    fast_dive: "#ef4444",
+    turn: "#a855f7",
     bounce: "#22d3ee",
     crash: "#f97316"
   };
@@ -1324,26 +1339,24 @@ function updateTelemetry(player) {
   }
 
   const cfg = AIRCRAFT_CONFIG.p47;
-  const topScale = Math.max(cfg.maxSpeed, cfg.cruiseSpeed, cfg.minGlideSpeed, 100);
+  const topScale = Math.max(cfg.maxSpeed, cfg.cruiseSpeed, 100);
   const pct = (v) => `${clamp((v / topScale) * 100, 0, 100).toFixed(2)}%`;
 
   elSpecReadout.textContent = `${Math.round(player.speed)} / ${Math.round(cfg.maxSpeed)} px/s`;
   elSpecFill.style.width = pct(player.speed);
   elSpecNeedle.style.left = pct(player.speed);
-  elPinMinGlide.style.left = pct(cfg.minGlideSpeed);
   elPinTakeoff.style.left = pct(cfg.takeoffSpeed);
   elPinCruise.style.left = pct(cfg.cruiseSpeed);
 
-  const stage = player.flightStage || 1;
-  const lift = computeStageLift(player, cfg);
-  const liftColor = stage === 1 ? "#22c55e" : stage === 2 ? "#38bdf8" : stage === 3 ? "#f59e0b" : "#ef4444";
+  const lift = clamp(player.liftRatio ?? 1, 0, 1.5);
+  const liftColor = lift >= 0.96 ? "#22c55e" : lift >= 0.72 ? "#38bdf8" : "#f59e0b";
   elLiftPct.textContent = `${Math.round(lift * 100)}%`;
   elLiftPct.style.color = liftColor;
-  elLiftFill.style.width = `${lift * 100}%`;
+  elLiftFill.style.width = `${clamp(lift, 0, 1) * 100}%`;
   elLiftFill.style.background = liftColor;
 
-  let phase = "STAGE 1 • FULL LIFT";
-  let phaseColor = "#22c55e";
+  let phase = "CRUISE / AERO GLIDE";
+  let phaseColor = "#38bdf8";
   if (!player.alive) {
     phase = "DESTROYED (RESPAWN)";
     phaseColor = "#ef4444";
@@ -1354,35 +1367,40 @@ function updateTelemetry(player) {
     phase = player.speed >= cfg.takeoffSpeed ? "ROTATE READY (↑)" : "RUNWAY ROLL";
     phaseColor = "#38bdf8";
   } else if (player.turnTimer > 0) {
-    phase = "WIDE U-TURN";
+    phase = "COMMITTED U-TURN";
     phaseColor = "#a855f7";
-  } else if (stage === 2) {
-    phase = "STAGE 2 • GRACE LIFT";
+  } else if ((player.turnHoldProgress || 0) > 0.02) {
+    phase = `TURN WINDUP (${Math.round(player.turnHoldProgress * 100)}%)`;
+    phaseColor = "#a855f7";
+  } else if ((player.throttle || 0) > 0.3 || player.speed > cfg.cruiseSpeed + 15) {
+    phase = "POWERED THRUST FLIGHT";
+    phaseColor = "#22c55e";
+  } else if (player.vy > 8) {
+    phase = "FLARE / ZOOM LIFT";
     phaseColor = "#38bdf8";
-  } else if (stage === 3) {
-    phase = "STAGE 3 • SLOW DESCENT";
+  } else if ((player.pitch || 0) > 0.04) {
+    phase = "HIGH-DRAG SLOW SINK";
     phaseColor = "#f59e0b";
-  } else if (stage === 4) {
-    phase = "STAGE 4 • FAST DESCENT";
+  } else {
+    phase = "NOSE-DOWN DESCENT";
     phaseColor = "#ef4444";
   }
   elPhase.textContent = phase;
   elPhase.style.color = phaseColor;
 
-  const graceDur = Math.max(0.05, cfg.throttleReleaseDelay);
-  const graceVal = Math.min(graceDur, player.throttleOffTime || 0);
-  elCoastReadout.textContent = `${graceVal.toFixed(2)} / ${graceDur.toFixed(2)}s`;
-  elCoastFill.style.width = `${clamp((graceVal / graceDur) * 100, 0, 100)}%`;
+  const aoaDeg = ((player.aoa || 0) * 180) / Math.PI;
+  const stallDeg = ((cfg.stallAoA || 0.28) * 180) / Math.PI;
+  elCoastReadout.textContent = `${aoaDeg >= 0 ? "+" : ""}${aoaDeg.toFixed(1)}° / ±${stallDeg.toFixed(1)}°`;
+  elCoastFill.style.width = `${clamp((Math.abs(player.aoa || 0) / Math.max(0.05, cfg.stallAoA || 0.28)) * 100, 0, 100)}%`;
 
-  const stage3Dur = Math.max(0.05, cfg.stallGlideDelay);
-  const stage3Val = Math.min(stage3Dur, player.stallTime || 0);
-  elStallReadout.textContent = `${stage3Val.toFixed(2)} / ${stage3Dur.toFixed(2)}s`;
-  elStallFill.style.width = `${clamp((stage3Val / stage3Dur) * 100, 0, 100)}%`;
+  const turnPct = clamp((player.turnHoldProgress || 0) * 100, 0, 100);
+  elStallReadout.textContent = player.turnTimer > 0 ? "TURNING" : `${Math.round(turnPct)}%`;
+  elStallFill.style.width = `${player.turnTimer > 0 ? 100 : turnPct}%`;
 
   const pitchDeg = ((player.pitch || 0) * 180) / Math.PI;
-  const effPitchDeg = ((player.effectivePitch ?? player.pitch ?? 0) * 180) / Math.PI;
+  const pathDeg = (Math.atan2(player.vy || 0, Math.max(40, Math.abs(player.vx || 0))) * 180) / Math.PI;
   elPitch.textContent = `${pitchDeg >= 0 ? "+" : ""}${pitchDeg.toFixed(1)}°`;
-  elEffPitch.textContent = `${effPitchDeg >= 0 ? "+" : ""}${effPitchDeg.toFixed(1)}°`;
+  elEffPitch.textContent = `${pathDeg >= 0 ? "+" : ""}${pathDeg.toFixed(1)}°`;
   elVxVy.textContent = `${Math.round(player.vx)} / ${Math.round(player.vy)}`;
   elAlt.textContent = `${Math.round(player.y)}m • ${Math.ceil(player.hp)}/${player.maxHp}`;
   if (elBurst) {

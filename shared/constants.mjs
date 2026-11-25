@@ -105,34 +105,31 @@ export const AIRCRAFT_CONFIG = {
     maxHp: 200,
     cruiseSpeed: 510,
     maxSpeed: 720,
-    accelRate: 360,
+    speedTimeConst: 0.34,      // ~1.0s smooth accel/decel between cruiseSpeed & maxSpeed
+    throttleSpoolTime: 0.24,   // Engine spool-up/down time constant (bell-shaped accel S-curve)
+    idleThrust: 0,            // Tiny constant passive prop idle thrust (px/s^2; 0 = pure glider)
+    parasiticDragAtCruise: 55, // Gentle level airframe drag at cruiseSpeed (px/s^2)
+    realisticAuthority: false, // When true, wing lift & authority depend purely on airspeed (v^2), ignoring cruiseSpeed & throttle u
     groundAccelRate: 160,
     groundBrakeRate: 360,
     groundFriction: 180,
-    throttleReleaseDelay: 1.1, // Stage 2 grace period lift duration (s)
-    dragDecelRate: 220,
-    brakeTapStep: 55,           // Speed shaved on each opposite-key tap (px/s)
-    brakeDecelRate: 620,        // Continuous braking when holding opposite key (px/s^2)
-    turnHoldThreshold: 0.14,    // Opposite-key hold at min speed before U-turn (s)
-    stallSpeed: 250,
-    minGlideSpeed: 260,         // Minimum flight speed & turnaround speed floor
-    stallGlideDelay: 1.4,      // Stage 3 slow-descent duration before Stage 4 (s)
-    glidePitch: -0.18,          // Stage 3 slight nose-down tilt (rad)
-    maxDivePitch: -0.56,        // Stage 4 nose-down tilt matching -maxPitch (rad)
-    stage3UpPitch: 0.12,        // Stage 3 Up-arrow counter-tilt slightly above level (rad)
-    stage4UpPitch: 0,         // Stage 4 Up-arrow counter-tilt at level (rad)
-    divePitchRate: 2.6,
-    diveGravityAccel: 0,
-    stallSinkGravity: 85,       // Stage 3 slow descent rate (px/s)
-    stage4SinkRate: 195,        // Stage 4 faster descent rate (px/s)
-    takeoffSpeed: 260,
-    safeLandingVy: 105,
-    safeLandingPitch: 0.32,
+    gravity: 360,              // Downward gravity acceleration (px/s^2)
+    liftSlope: 360,            // Dynamic AoA lift slope (smooth finite-wing curve)
+    stallAoA: 0.32,            // Peak-lift angle of attack (rad)
+    offThrottleBaseLift: 0.7, // Off-throttle baseline wing lift fraction at cruiseSpeed
+    offThrottleAoALift: 0.56,  // Off-throttle dynamic AoA lift fraction (brief nose-up climb)
+    inducedDragCoeff: 0.0022,  // AoA-squared drag along velocity (bleeds speed on nose-up climb/flare)
+    verticalDragCoeff: 0.0095, // High-AoA belly drag opposing downward vy when nose-up
+    noseDroopRate: 0.45,       // Gradual off-throttle nose-down droop rate (1/s, ~2.5-3.5s)
+    noseDroopTarget: -0.48,    // Asymptotic off-throttle nose-down droop angle (rad)
+    turnCommitTime: 0.3,      // Seconds holding opposite key to commit U-turn at any speed
+    turnRevertTime: 0.22,      // Seconds to reverse turn-initiation animation if released early
+    takeoffSpeed: 280,
     landingFatalLowSpeed: 275,
     landingSafeMinSpeed: 330,
     landingSafeMaxSpeed: 430,
     landingFatalHighSpeed: 560,
-    landingMaxRedDamageFrac: 0.50,
+    landingMaxRedDamageFrac: 0.5,
     landingMinNoseDownPitch: 0.06,
     bounceElasticity: 0.55,
     bounceBaseVy: 38,
@@ -141,14 +138,14 @@ export const AIRCRAFT_CONFIG = {
     crashSlideDecel: 210,
     maxPitch: 0.56,
     pitchRate: 1.9,
-    pitchLevelRate: 2.3,
+    pitchLevelRate: 2,
     maxSecondary: 12,
     secondaryCooldownTicks: 18,
     cabinCapacity: 0,
-    turnDuration: 0.7,
-    sineOmega: 1.15,        // long horizontal wavelength
-    sineAmpVel: 18,         // gentle vertical velocity wave
-    sinePitchAmp: 0.032,    // subtle matching nose pitch
+    turnDuration: 0.48,
+    sineOmega: 1.15,           // long horizontal wavelength
+    sineAmpVel: 18,            // gentle vertical velocity wave
+    sinePitchAmp: 0.032,       // subtle matching nose pitch
     primarySpeed: 1300,
     primaryRange: 1600,
     primaryDamage: 22,
@@ -199,7 +196,7 @@ export function evaluateP47LandingSpeed(speed, maxHp = AIRCRAFT_CONFIG.p47.maxHp
     damage = maxHp;
   }
 
-  const gaugeMin = Math.min(fatalLow - 25, (cfg.minGlideSpeed ?? 260) - 20);
+  const gaugeMin = Math.min(fatalLow - 25, 240);
   const gaugeMax = Math.max(fatalHigh + 60, cfg.maxSpeed ?? 720);
   let gaugePos = 0.5;
   if (speed <= fatalLow) {
@@ -240,7 +237,7 @@ export const CAMERA_CONFIG = {
   groundBaseFrac: 0.82,
   topFollowFrac: 0.28,
   ceilingHeadroomPx: 105,
-  verticalLerpRate: 7.0,
+  verticalLerpRate: 7,
   lookAheadVelFactor: 0.42,
   lookAheadDirOffset: 130
 };
@@ -420,51 +417,50 @@ export const HELI_TUNING_SCHEMA = [
 
 export const P47_TUNING_SCHEMA = [
   {
-    group: "Speed, Thrust, Cruise & Opposite Braking",
+    group: "Cruise, Thrust & Reversible Turnaround",
     items: [
-      { key: "maxSpeed", label: "Top Speed", min: 250, max: 900, step: 10, unit: "px/s", desc: "Top airspeed reached while holding throttle (Left/Right in direction of travel)." },
-      { key: "cruiseSpeed", label: "Cruise Speed Floor", min: 200, max: 750, step: 10, unit: "px/s", desc: "Target cruise speed when coasting off-throttle (never drops speed below this unless braking)." },
-      { key: "minGlideSpeed", label: "Minimum Flight Speed", min: 80, max: 320, step: 5, unit: "px/s", desc: "Minimum airspeed floor for braking; reaching this allows opposite key to turn around." },
-      { key: "takeoffSpeed", label: "Takeoff Speed", min: 80, max: 350, step: 5, unit: "px/s", desc: "Runway speed needed before Up lifts off." },
-      { key: "accelRate", label: "Throttle Accel", min: 50, max: 700, step: 10, unit: "px/s²", desc: "Forward acceleration while holding throttle." },
+      { key: "maxSpeed", label: "Top Speed (Thrust)", min: 250, max: 900, step: 10, unit: "px/s", desc: "Top airspeed reached smoothly over ~1s while holding thrust." },
+      { key: "cruiseSpeed", label: "Cruise Speed", min: 200, max: 750, step: 10, unit: "px/s", desc: "Baseline airspeed to which air drag smoothly decays over ~1s off-throttle." },
+      { key: "speedTimeConst", label: "Speed Response Time", min: 0.12, max: 1.0, step: 0.02, unit: "s", desc: "Exponential time constant governing ~1s smooth accel/decel between cruise and max speed." },
+      { key: "throttleSpoolTime", label: "Engine Spool Time", min: 0.05, max: 0.60, step: 0.01, unit: "s", desc: "Throttle spool-up/down lag shaping the bell-curve acceleration and softening short thrust bursts." },
+      { key: "idleThrust", label: "Passive Idle Thrust", min: 0, max: 60, step: 1, unit: "px/s²", desc: "Tiny constant prop idle force when thrust is released (0 = pure glider; never enough to climb)." },
+      { key: "takeoffSpeed", label: "Runway Takeoff Speed", min: 100, max: 400, step: 5, unit: "px/s", desc: "Runway speed needed before Up lifts off with forward thrust." },
       { key: "groundAccelRate", label: "Runway Ground Accel", min: 50, max: 500, step: 10, unit: "px/s²", desc: "Runway rolling acceleration (slower than flight throttle)." },
-      { key: "dragDecelRate", label: "Off-Throttle Coast Drag", min: 10, max: 450, step: 5, unit: "px/s²", desc: "Deceleration from top speed down to cruiseSpeed when not throttling." },
-      { key: "brakeTapStep", label: "Opposite Tap Shave", min: 10, max: 150, step: 5, unit: "px/s", desc: "Instant speed shaved off on each tap of the opposite direction arrow key." },
-      { key: "brakeDecelRate", label: "Opposite Hold Brake Rate", min: 40, max: 700, step: 10, unit: "px/s²", desc: "Continuous deceleration while holding the opposite direction key." },
-      { key: "turnHoldThreshold", label: "Turn Hold Threshold", min: 0.02, max: 0.5, step: 0.02, unit: "s", desc: "Seconds holding opposite key at min speed before continuous hold triggers U-turn." }
+      { key: "turnCommitTime", label: "Turn Hold Commit Time", min: 0.08, max: 0.80, step: 0.02, unit: "s", desc: "Seconds holding opposite key at any airspeed to commit a U-turn (releasing sooner reverses)." },
+      { key: "turnRevertTime", label: "Turn Cancel Unwind Time", min: 0.06, max: 0.60, step: 0.02, unit: "s", desc: "Seconds for partial turn sprite animation to unwind if opposite key is released early." },
+      { key: "turnDuration", label: "Committed U-Turn Arc", min: 0.2, max: 1.5, step: 0.02, unit: "s", desc: "Duration of the post-commit U-turn reversal arc through broadside." }
     ]
   },
   {
-    group: "Pitch & Cruise Sine Wave",
+    group: "2D Aerodynamics (Lift, Drag & Gravity)",
+    items: [
+      { key: "realisticAuthority", kind: "checkbox", label: "Realistic Airspeed Authority (Ignore Cruise/Throttle)", desc: "When enabled, wing lift & control authority depend purely on airspeed (v²) and AoA rather than cruiseSpeed or throttle u." },
+      { key: "gravity", label: "Gravity", min: 100, max: 700, step: 10, unit: "px/s²", desc: "Downward gravitational pull when airborne." },
+      { key: "liftSlope", label: "Dynamic AoA Lift Slope", min: 150, max: 1000, step: 10, unit: "px/s²", desc: "Strength of angle-of-attack lift turning the flight path toward the nose." },
+      { key: "stallAoA", label: "Peak-Lift Stall AoA", min: 0.12, max: 0.55, step: 0.01, unit: "rad", desc: "Angle of attack of maximum wing lift before smooth stall rolloff." },
+      { key: "offThrottleBaseLift", label: "Off-Throttle Wing Lift", min: 0.4, max: 1.1, step: 0.02, unit: "×g", desc: "Baseline wing camber support at cruise speed off-throttle (values <1 cause natural sink)." },
+      { key: "offThrottleAoALift", label: "Off-Throttle Flare Lift", min: 0.1, max: 1.0, step: 0.02, unit: "×", desc: "Dynamic AoA lift remaining off-throttle for brief nose-up elevation gain." },
+      { key: "inducedDragCoeff", label: "Induced AoA Speed Drag", min: 0, max: 0.006, step: 0.0001, unit: "1/m", desc: "Airspeed drag proportional to sin²(AoA); bleeds speed during nose-up climb & landing flare." },
+      { key: "verticalDragCoeff", label: "Nose-Up Belly Descent Drag", min: 0, max: 0.025, step: 0.0005, unit: "1/m", desc: "High-AoA vertical air drag resisting downward sink (makes nose-up descend slower than nose-down)." },
+      { key: "parasiticDragAtCruise", label: "Level Airframe Drag", min: 0, max: 140, step: 5, unit: "px/s²", desc: "Baseline airframe drag at cruiseSpeed (gradually bleeds airspeed when gliding level off-throttle)." }
+    ]
+  },
+  {
+    group: "Pitch, Nose Droop & Cruise Wave",
     items: [
       { key: "pitchRate", label: "Pitch Rate", min: 0.4, max: 5.0, step: 0.1, unit: "rad/s", desc: "Nose rotation responsiveness on Up/Down." },
       { key: "maxPitch", label: "Max Manual Pitch", min: 0.2, max: 1.2, step: 0.02, unit: "rad", desc: "Steepest climb/dive angle commanded by Up/Down." },
-      { key: "pitchLevelRate", label: "Auto-Level Damping", min: 0, max: 8.0, step: 0.1, unit: "1/s", desc: "How fast nose returns to level when Up/Down released in Stages 1–2." },
-      { key: "sineOmega", label: "Sine Wave Freq", min: 0, max: 4.0, step: 0.05, unit: "rad/s", desc: "Frequency of the cruise vertical oscillation (lower = longer wavelength)." },
+      { key: "pitchLevelRate", label: "Powered Auto-Level Rate", min: 0, max: 8.0, step: 0.1, unit: "1/s", desc: "How fast nose returns to level when Up/Down is released under thrust." },
+      { key: "noseDroopRate", label: "Off-Throttle Nose Droop Rate", min: 0.1, max: 2.0, step: 0.05, unit: "1/s", desc: "Gradual rate at which nose pitches downward off-throttle over a few seconds." },
+      { key: "noseDroopTarget", label: "Nose Droop Target Angle", min: -0.9, max: -0.1, step: 0.02, unit: "rad", desc: "Asymptotic downward nose angle reached off-throttle hands-off." },
+      { key: "sineOmega", label: "Sine Wave Freq", min: 0, max: 4.0, step: 0.05, unit: "rad/s", desc: "Frequency of the powered level cruise vertical oscillation." },
       { key: "sineAmpVel", label: "Sine Wave Vertical Vel", min: 0, max: 80, step: 1, unit: "px/s", desc: "Gentle vertical speed amplitude of cruise bobbing." },
       { key: "sinePitchAmp", label: "Sine Wave Pitch Bob", min: 0, max: 0.15, step: 0.004, unit: "rad", desc: "Nose tilt amplitude paired with the cruise sine wave." }
     ]
   },
   {
-    group: "4-Stage Off-Throttle Lift & Descent",
+    group: "Bounce & Crash Slide",
     items: [
-      { key: "throttleReleaseDelay", label: "Stage 2 Grace Lift Duration", min: 0.1, max: 4.0, step: 0.05, unit: "s", desc: "Time off-throttle with grace lift where Up still climbs before losing lift." },
-      { key: "stallGlideDelay", label: "Stage 3 Slow-Descent Duration", min: 0.1, max: 4.0, step: 0.05, unit: "s", desc: "Duration of Stage 3 slow descent before transitioning into Stage 4 faster descent." },
-      { key: "stallSinkGravity", label: "Stage 3 Descent Rate", min: 15, max: 240, step: 5, unit: "px/s", desc: "Constant downward sink rate in Stage 3 (tilt changes do not reduce this)." },
-      { key: "stage4SinkRate", label: "Stage 4 Descent Rate", min: 40, max: 400, step: 5, unit: "px/s", desc: "Faster downward sink rate in Stage 4 (only throttle acceleration stops descent)." },
-      { key: "glidePitch", label: "Stage 3 Nose-Down Tilt", min: -0.5, max: 0, step: 0.02, unit: "rad", desc: "Slight downward nose tilt during Stage 3 when Up is not held." },
-      { key: "maxDivePitch", label: "Stage 4 Nose-Down Tilt", min: -1.2, max: -0.1, step: 0.02, unit: "rad", desc: "Steeper nose-down tilt during Stage 4 (matches Down-arrow angle by default)." },
-      { key: "stage3UpPitch", label: "Stage 3 Up Counter-Tilt", min: 0, max: 0.4, step: 0.02, unit: "rad", desc: "Slightly-above-level pitch reachable with Up in Stage 3 (without stopping descent)." },
-      { key: "stage4UpPitch", label: "Stage 4 Up Counter-Tilt", min: -0.2, max: 0.2, step: 0.02, unit: "rad", desc: "Level pitch reachable with Up in Stage 4 (without stopping descent)." },
-      { key: "divePitchRate", label: "Stage Tilt Transition Rate", min: 0.3, max: 8.0, step: 0.1, unit: "1/s", desc: "How quickly the nose rotates toward Stage 3/4 angles when off-throttle." }
-    ]
-  },
-  {
-    group: "Turn, Bounce & Crash Slide",
-    items: [
-      { key: "turnDuration", label: "U-Turn Duration", min: 0.2, max: 2.0, step: 0.05, unit: "s", desc: "Time taken for a wide U-turn reversal arc." },
-      { key: "safeLandingVy", label: "Safe Landing Max Sink", min: 10, max: 160, step: 5, unit: "px/s", desc: "Max vertical descent speed for zero-damage pad landing." },
-      { key: "safeLandingPitch", label: "Safe Landing Max Tilt", min: 0.05, max: 0.7, step: 0.02, unit: "rad", desc: "Max pitch angle for zero-damage pad landing." },
       { key: "bounceElasticity", label: "Bounce Elasticity", min: 0, max: 1.2, step: 0.05, unit: "×", desc: "Vertical speed restitution multiplier on survivable impact." },
       { key: "bounceBaseVy", label: "Bounce Min Impulse", min: 0, max: 120, step: 2, unit: "px/s", desc: "Base upward kick added on survivable ground bounce." },
       { key: "bounceSpeedRetention", label: "Bounce Speed Kept", min: 0.2, max: 1.0, step: 0.02, unit: "×", desc: "Fraction of horizontal speed retained after bouncing." },

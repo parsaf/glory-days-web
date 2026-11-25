@@ -282,19 +282,33 @@ export class SpriteBattlefieldRenderer {
     const prefix = isHeli ? "heli" : "p47";
 
     if (player.turnTimer > 0) {
-      const p = player.turnTimer / player.turnDuration;
+      const p = player.turnTimer / Math.max(0.05, player.turnDuration || 0.5);
       let frameKey = `${prefix}_turn_1`;
       let flipX = player.turnStartDir < 0;
-      if (p < 0.2) { frameKey = `${prefix}_turn_1`; flipX = player.turnStartDir < 0; }
-      else if (p < 0.4) { frameKey = `${prefix}_turn_2`; flipX = player.turnStartDir < 0; }
-      else if (p < 0.6) { frameKey = `${prefix}_turn_3`; flipX = player.turnStartDir < 0; }
-      else if (p < 0.8) { frameKey = `${prefix}_turn_2`; flipX = player.turnStartDir > 0; }
-      else { frameKey = `${prefix}_turn_1`; flipX = player.turnStartDir > 0; }
+      if (!isHeli && player.turnFromWindup) {
+        if (p < 0.42) { frameKey = "p47_turn_3"; flipX = player.turnStartDir < 0; }
+        else if (p < 0.72) { frameKey = "p47_turn_2"; flipX = player.turnStartDir > 0; }
+        else { frameKey = "p47_turn_1"; flipX = player.turnStartDir > 0; }
+      } else {
+        if (p < 0.2) { frameKey = `${prefix}_turn_1`; flipX = player.turnStartDir < 0; }
+        else if (p < 0.4) { frameKey = `${prefix}_turn_2`; flipX = player.turnStartDir < 0; }
+        else if (p < 0.6) { frameKey = `${prefix}_turn_3`; flipX = player.turnStartDir < 0; }
+        else if (p < 0.8) { frameKey = `${prefix}_turn_2`; flipX = player.turnStartDir > 0; }
+        else { frameKey = `${prefix}_turn_1`; flipX = player.turnStartDir > 0; }
+      }
 
       const hMap = isHeli
         ? { heli_turn_1: RENDER_HEIGHTS.heliTurn, heli_turn_2: RENDER_HEIGHTS.heliTurn, heli_turn_3: RENDER_HEIGHTS.heliTurn }
         : { p47_turn_1: RENDER_HEIGHTS.p47Turn1, p47_turn_2: RENDER_HEIGHTS.p47Turn2, p47_turn_3: RENDER_HEIGHTS.p47Turn3 };
       return { key: frameKey, flipX, height: hMap[frameKey], angle: 0 };
+    }
+
+    if (!isHeli && (player.turnHoldProgress || 0) > 0) {
+      const wp = Math.max(0, Math.min(1, player.turnHoldProgress));
+      const frameKey = wp < 0.5 ? "p47_turn_1" : "p47_turn_2";
+      const height = frameKey === "p47_turn_1" ? RENDER_HEIGHTS.p47Turn1 : RENDER_HEIGHTS.p47Turn2;
+      const angle = -(player.effectivePitch ?? player.pitch) * (1 - wp * 0.6);
+      return { key: frameKey, flipX: player.dir < 0, height, angle };
     }
 
     // Canvas rotate sign flips relative to world Y because screen Y increases downward;
@@ -665,7 +679,7 @@ export class SpriteBattlefieldRenderer {
             ctx.font = "900 11px ui-sans-serif, system-ui, sans-serif";
             this.drawOutlinedText("⚠ AA SAM — EVADE", sx, sy - 14, "#fb923c");
           }
-        } else if (isLocal && player.aircraftType === "p47" && !player.landedAtBase && player.flightStage >= 3) {
+        } else if (isLocal && player.aircraftType === "p47" && !player.landedAtBase && !player.turnTimer && (player.throttle || 0) < 0.2 && ((player.vy < -150) || (player.liftRatio ?? 1) < 0.72)) {
           ctx.font = "900 11px ui-sans-serif, system-ui, sans-serif";
           this.drawOutlinedText("⚠ STALL", sx, sy - 14, "#fbbf24");
         }

@@ -1013,9 +1013,9 @@ function handlePostStepLabBounds() {
           air.vx = -air.speed;
           air.vy = 0;
           air.pitch = 0;
-          air.flightStage = 1;
+          air.throttle = 0;
+          air.turnHoldProgress = 0;
           air.throttleOffTime = 0;
-          air.stallTime = 0;
         } else {
           air.vx = -160;
           air.vy = 0;

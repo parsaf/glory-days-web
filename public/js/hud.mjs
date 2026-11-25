@@ -505,7 +505,7 @@ export class TacticalHud {
       } else {
         let alertText = "";
         let alertClass = "";
-        const p47Stalling = p?.aircraftType === "p47" && p?.alive && !p?.landedAtBase && (p?.flightStage >= 3 || (p?.y < 55 && p?.vy < -45));
+        const p47Stalling = p?.aircraftType === "p47" && p?.alive && !p?.landedAtBase && !p?.turnTimer && (p?.throttle || 0) < 0.2 && ((p?.vy < -150) || ((p?.liftRatio ?? 1) < 0.72 && p?.y < 140) || (p?.y < 55 && p?.vy < -45));
         if (b52Aiming?.active) {
           alertText = `B-52 TARGETING (X: ${Math.round(b52Aiming.targetX)}m) — ←/→ MOVE • Z/S/ENTER LAUNCH • Q/ESC CANCEL`;
           alertClass = "info";

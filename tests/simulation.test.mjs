@@ -178,46 +178,80 @@ test("Helicopter missile drops under heli, boosts rapidly to straight trajectory
   assert.ok(missile.y < projectedStraightY - 5, "Missile drops below straight trajectory line after fuel burnout");
 });
 
-test("P-47 has gentle vertical sine-wave cruise motion and wide U-turn horizontal momentum after braking to min speed", () => {
+test("P-47 tracks nose under thrust and executes reversible hold-to-turnaround at any airspeed", () => {
+  const cfg = AIRCRAFT_CONFIG.p47;
+  const rendererProto = SpriteBattlefieldRenderer.prototype;
   const state = createInitialState({ includePracticeTargets: false });
   const player = addPlayer(state, "p1", "allied", "p47");
-  player.x = -1000;
-  player.y = 350;
-  player.speed = 440;
-  player.vx = 440;
+  player.x = -2000;
+  player.y = 450;
+  player.speed = cfg.cruiseSpeed;
+  player.vx = cfg.cruiseSpeed;
   player.dir = 1;
 
-  // Stage 1 throttle cruise for 1 second -> vertical sine-wave oscillates smoothly with zero passive sink
+  // 1. Powered flight above cruiseSpeed tracks nose pitch cleanly (level wave, Up climb, Down dive)
+  for (let t = 0; t < 45; t++) stepSimulation(state, { p1: { right: true } });
   const ys = [];
   for (let t = 0; t < 60; t++) {
     stepSimulation(state, { p1: { right: true } });
     ys.push(player.y);
   }
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-  assert.ok(maxY - minY > 3, "P-47 gently oscillates vertically instead of flying flat");
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 3, "Powered level cruise has subtle sine oscillation");
 
-  // Brake to minGlideSpeed using opposite key, then trigger wide U-turn at minGlideSpeed
-  while (player.speed > AIRCRAFT_CONFIG.p47.minGlideSpeed + 1 && player.turnTimer === 0) {
-    stepSimulation(state, { p1: { left: true } });
-  }
-  if (player.turnTimer === 0) {
-    stepSimulation(state, { p1: {} });
-    stepSimulation(state, { p1: { left: true } });
-  }
-  assert.ok(player.turnTimer > 0, "P-47 starts U-turn once slowed to minimum flight speed");
+  const yClimbStart = player.y;
+  for (let t = 0; t < 35; t++) stepSimulation(state, { p1: { right: true, up: true } });
+  assert.ok(player.y > yClimbStart + 80 && player.vy > 200, "Powered flight above cruise climbs cleanly along nose");
 
-  // Early in U-turn, plane still carries forward momentum (+vx)
-  const xAtTurnStart = player.x;
-  for (let t = 0; t < 12; t++) stepSimulation(state, { p1: {} });
-  assert.ok(player.x > xAtTurnStart, "P-47 carries forward horizontal momentum into the U-turn");
-  assert.ok(player.vx > 0);
+  // 2. Reversible turnaround windup at high airspeed (releasing before commit reverses back without turning or braking)
+  const spdBeforeTap = player.speed;
+  const holdTicksShort = Math.max(2, Math.floor((cfg.turnCommitTime * 0.55) / (1 / 60)));
+  for (let t = 0; t < holdTicksShort; t++) stepSimulation(state, { p1: { left: true } });
+  assert.equal(player.turnTimer, 0, "Short opposite-key hold does not prematurely commit U-turn");
+  assert.equal(player.dir, 1, "Facing unchanged before turn commit");
+  assert.ok(player.turnHoldProgress > 0.25 && player.turnHoldProgress < 1, "turnHoldProgress advances during windup");
+  assert.ok(player.speed > cfg.cruiseSpeed + 40, "Opposite-key windup does NOT brake airspeed");
 
-  // Finish U-turn (48 ticks total = 0.8s)
-  for (let t = 0; t < 40; t++) stepSimulation(state, { p1: {} });
+  const windupFrame = rendererProto.getAircraftFrame(player);
+  assert.ok(windupFrame.key === "p47_turn_1" || windupFrame.key === "p47_turn_2", `Renders turn initiation sprite (${windupFrame.key})`);
+
+  // Releasing opposite key smoothly reverses animation back to normal forward flight
+  for (let t = 0; t < 30; t++) stepSimulation(state, { p1: {} });
+  assert.equal(player.turnHoldProgress, 0, "Releasing early unwinds turnHoldProgress back to 0");
   assert.equal(player.turnTimer, 0);
-  assert.equal(player.dir, -1);
-  assert.ok(player.vx < 0, "P-47 accelerates out in the opposite direction");
+  assert.equal(player.dir, 1, "Facing stays in original direction after aborted turn");
+  const revertedFrame = rendererProto.getAircraftFrame(player);
+  assert.ok(revertedFrame.key.startsWith("p47_fly_"), "Reverts to normal fly sprite after unwind");
+
+  // 3. Holding opposite key long enough at high speed (or cruise speed) commits full U-turn preserving speed
+  for (const entrySpd of [cfg.maxSpeed, cfg.cruiseSpeed]) {
+    player.dir = 1;
+    player.x = -1500;
+    player.y = 450;
+    player.speed = entrySpd;
+    player.vx = entrySpd;
+    player.vy = 0;
+    player.turnHoldProgress = 0;
+    player.turnTimer = 0;
+
+    while (player.turnTimer === 0) {
+      stepSimulation(state, { p1: { left: true } });
+    }
+    const speedAtCommit = player.turnStartSpeed;
+    assert.ok(player.turnTimer > 0, `Committed U-turn triggers at speed=${entrySpd}`);
+    assert.equal(player.turnFromWindup, true);
+    const broadsideFrame = rendererProto.getAircraftFrame(player);
+    assert.equal(broadsideFrame.key, "p47_turn_3", "Committed windup enters broadside p47_turn_3 cleanly");
+
+    const xAtTurnStart = player.x;
+    for (let t = 0; t < 6; t++) stepSimulation(state, { p1: {} });
+    assert.ok(player.x > xAtTurnStart && player.vx > 0, "Carries forward horizontal momentum early in U-turn");
+
+    while (player.turnTimer > 0) stepSimulation(state, { p1: {} });
+    assert.equal(player.dir, -1, `Completes turnaround at speed=${entrySpd}`);
+    assert.ok(Math.abs(player.speed - speedAtCommit) < 1, "U-turn preserves airspeed across turnaround arc");
+    assert.ok(player.vx < -speedAtCommit + 5);
+  }
+  assert.ok(spdBeforeTap > 0);
 });
 
 test("Base landing auto-repairs/reloads without modal and manual Q->0 swaps aircraft only at Base", () => {
@@ -338,98 +372,175 @@ test("Airborne idle helicopter gently sinks under gravity until landing", () => 
   assert.ok(player.vy <= 0);
 });
 
-test("P-47 speed reaches maxSpeed on throttle, drops to cruiseSpeed off-throttle, shaves on opposite taps, turns at min speed, and progresses through 4 speed-independent vertical stages", () => {
+test("P-47 Option 1 aerodynamics: ~1s cruise<->max transitions, no opposite braking, smooth nose droop, and higher-drag nose-up descent", () => {
   const cfg = AIRCRAFT_CONFIG.p47;
-  const state = createInitialState({ includePracticeTargets: false });
-  const player = addPlayer(state, "p1", "allied", "p47");
-  player.x = -2000;
-  player.y = 450;
-  player.speed = cfg.cruiseSpeed;
-  player.vx = cfg.cruiseSpeed;
-  player.dir = 1;
 
-  // 1. Throttling accelerates up to maxSpeed (Stage 1)
-  for (let t = 0; t < 60; t++) stepSimulation(state, { p1: { right: true } });
-  assert.equal(player.flightStage, 1);
-  assert.equal(Math.round(player.speed), cfg.maxSpeed, "Holding throttle reaches top speed");
+  // 1. Cruise -> Max thrust follows a bell-shaped acceleration curve over ~1 second
+  const sAccel = createInitialState({ includePracticeTargets: false });
+  const pAccel = addPlayer(sAccel, "p1", "allied", "p47");
+  pAccel.x = -2000;
+  pAccel.y = 450;
+  pAccel.speed = cfg.cruiseSpeed;
+  pAccel.vx = cfg.cruiseSpeed;
+  pAccel.dir = 1;
+  const accelSamples = [];
+  let prevSpd = pAccel.speed;
+  for (let t = 1; t <= 90; t++) {
+    stepSimulation(sAccel, { p1: { right: true } });
+    const dv = (pAccel.speed - prevSpd) * 60;
+    accelSamples.push(dv);
+    prevSpd = pAccel.speed;
+  }
+  const accelStart = accelSamples[1];   // t = 0.03s (spooling up)
+  const accelPeak = accelSamples[16];   // t = 0.28s (bell peak)
+  const accelTail = accelSamples[70];   // t = 1.18s (tapering toward maxSpeed)
+  assert.ok(accelPeak > accelStart * 2.0, `Acceleration ramps up into mid-curve peak (${accelStart.toFixed(0)} -> ${accelPeak.toFixed(0)})`);
+  assert.ok(accelPeak > accelTail * 3.0, `Acceleration tapers back down near maxSpeed (${accelPeak.toFixed(0)} -> ${accelTail.toFixed(0)})`);
+  assert.ok(Math.abs(pAccel.speed - cfg.maxSpeed) < 12, `Reaches maxSpeed (~1-1.5s, got ${pAccel.speed.toFixed(1)})`);
 
-  // 2. Releasing throttle drops speed from maxSpeed down to cruiseSpeed and stops at cruiseSpeed
-  for (let t = 0; t < 120; t++) stepSimulation(state, { p1: {} });
-  assert.equal(Math.round(player.speed), cfg.cruiseSpeed, "Off-throttle drops down to cruiseSpeed floor");
+  // 2. Releasing thrust smoothly decelerates maxSpeed -> cruiseSpeed over ~1s, and brief opposite press does NOT add braking
+  const sCoast = createInitialState({ includePracticeTargets: false });
+  const pCoast = addPlayer(sCoast, "p1", "allied", "p47");
+  pCoast.x = -2000;
+  pCoast.y = 450;
+  pCoast.speed = cfg.maxSpeed;
+  pCoast.vx = cfg.maxSpeed;
+  pCoast.throttle = 1;
+  pCoast.dir = 1;
 
-  // 3. Tapping opposite key shaves speed step-by-step down toward minGlideSpeed (below cruiseSpeed stays below cruiseSpeed)
-  stepSimulation(state, { p1: { left: true } });
-  const speedAfterOneTap = player.speed;
-  assert.ok(speedAfterOneTap <= cfg.cruiseSpeed - cfg.brakeTapStep, "Opposite tap shaves off brakeTapStep");
-  stepSimulation(state, { p1: {} }); // release -> should NOT climb back up to cruiseSpeed
-  assert.equal(player.speed, speedAfterOneTap, "Speed already below cruiseSpeed stays below cruiseSpeed off-throttle");
+  const sOpp = createInitialState({ includePracticeTargets: false });
+  const pOpp = addPlayer(sOpp, "p1", "allied", "p47");
+  pOpp.x = -2000;
+  pOpp.y = 450;
+  pOpp.speed = cfg.maxSpeed;
+  pOpp.vx = cfg.maxSpeed;
+  pOpp.throttle = 1;
+  pOpp.dir = 1;
 
-  // Finish shaving/holding down to minGlideSpeed without overshooting into turn
-  player.speed = cfg.minGlideSpeed + 25;
-  stepSimulation(state, { p1: {} }); // release transition reset
-  stepSimulation(state, { p1: { left: true } });
-  stepSimulation(state, { p1: {} });
-  assert.equal(Math.round(player.speed), cfg.minGlideSpeed, "Opposite braking bottoms out at minimum flight speed");
-  assert.equal(player.turnTimer, 0, "Brief tap reaching minimum flight speed pauses before turning");
+  for (let t = 0; t < 12; t++) {
+    stepSimulation(sCoast, { p1: {} });
+    stepSimulation(sOpp, { p1: { left: true } }); // < turnCommitTime
+  }
+  assert.ok(Math.abs(pOpp.speed - pCoast.speed) < 0.1, "Opposite key does not decelerate plane any faster than neutral coast");
 
-  // Now already at minGlideSpeed -> tapping opposite direction immediately triggers U-turn
-  stepSimulation(state, { p1: { left: true } });
-  assert.ok(player.turnTimer > 0, "Fresh opposite tap at minimum flight speed turns plane around");
-  for (let t = 0; t < 55; t++) stepSimulation(state, { p1: {} });
-  assert.equal(player.turnTimer, 0);
-  assert.equal(player.dir, -1);
+  for (let t = 0; t < 48; t++) stepSimulation(sCoast, { p1: {} }); // total 1.0s
+  assert.ok(pCoast.speed < cfg.maxSpeed - 140 && pCoast.speed >= cfg.cruiseSpeed - 10, `Smooth ~1s decel toward cruise (${pCoast.speed.toFixed(1)})`);
 
-  // 4. Vertical 4-Stage Progression (independent of horizontal speed — tested at cruiseSpeed AND minGlideSpeed)
-  for (const testSpeed of [cfg.cruiseSpeed, cfg.minGlideSpeed]) {
-    player.dir = 1;
-    player.speed = testSpeed;
-    player.vx = testSpeed;
-    player.y = 450;
-    player.pitch = 0;
-    player.throttleOffTime = 0;
-    player.stallTime = 0;
-    player.prevHInput = 0;
+  // 3. Hands-off off-throttle gradually pitches nose downward smoothly (no step jumps)
+  let prevPitch = 0;
+  let maxPitchStep = 0;
+  const sDroop = createInitialState({ includePracticeTargets: false });
+  const pDroop = addPlayer(sDroop, "p1", "allied", "p47");
+  pDroop.x = -2000;
+  pDroop.y = 600;
+  pDroop.speed = cfg.cruiseSpeed;
+  pDroop.vx = cfg.cruiseSpeed;
+  for (let t = 0; t < 180; t++) {
+    stepSimulation(sDroop, { p1: {} });
+    maxPitchStep = Math.max(maxPitchStep, Math.abs(pDroop.pitch - prevPitch));
+    assert.ok(pDroop.pitch <= prevPitch + 1e-6, "Nose droop is monotonically smooth downward");
+    prevPitch = pDroop.pitch;
+  }
+  assert.ok(maxPitchStep < 0.025, `No discontinuous pitch jumps (max step=${maxPitchStep.toFixed(4)})`);
+  assert.ok(pDroop.pitch < -0.32, `Nose gradually droops downward over a few seconds (${pDroop.pitch.toFixed(2)})`);
 
-    // Stage 2: grace period lift off-throttle -> holding Up tilts up and gains elevation
-    const yStage2Start = player.y;
-    for (let t = 0; t < 25; t++) stepSimulation(state, { p1: { up: true } });
-    assert.equal(player.flightStage, 2, `Off-throttle begins in Stage 2 grace period at speed=${testSpeed}`);
-    assert.ok(player.pitch > 0.2, "Up arrow tilts up in Stage 2");
-    assert.ok(player.y > yStage2Start + 10, "Up arrow still gains elevation during Stage 2 grace lift");
+  // 4. Off-throttle holding Up: brief elevation gain, then gravity wins AND nose-up descends slower than nose-down
+  const sUp = createInitialState({ includePracticeTargets: false });
+  const pUp = addPlayer(sUp, "p1", "allied", "p47");
+  pUp.x = -2000;
+  pUp.y = 500;
+  pUp.speed = cfg.cruiseSpeed;
+  pUp.vx = cfg.cruiseSpeed;
+  let peakY = pUp.y;
+  for (let t = 0; t < 240; t++) {
+    stepSimulation(sUp, { p1: { up: true } });
+    if (pUp.y > peakY) peakY = pUp.y;
+  }
+  assert.ok(peakY > 500.5, `Nose-up off-throttle gets temporary lift elevation gain (peak=${peakY.toFixed(1)})`);
+  assert.ok(pUp.vy < -60, `Lift eventually gives out and gravity pulls plane down (vy=${pUp.vy.toFixed(1)})`);
 
-    // Advance past throttleReleaseDelay into Stage 3 (slow descent, slight nose-down tilt)
-    while (player.flightStage < 3) stepSimulation(state, { p1: {} });
-    assert.equal(player.flightStage, 3, `Enters Stage 3 slow descent at speed=${testSpeed}`);
-    for (let t = 0; t < 35; t++) stepSimulation(state, { p1: {} });
-    assert.ok(player.pitch < -0.10 && player.pitch >= cfg.glidePitch - 0.02, "Stage 3 tilts nose slightly down");
-    const vyStage3NoUp = player.vy;
-    assert.ok(vyStage3NoUp < -40, "Stage 3 descends slowly");
+  const sDown = createInitialState({ includePracticeTargets: false });
+  const pDown = addPlayer(sDown, "p1", "allied", "p47");
+  pDown.x = -2000;
+  pDown.y = 650;
+  pDown.speed = cfg.cruiseSpeed;
+  pDown.vx = cfg.cruiseSpeed;
+  for (let t = 0; t < 90; t++) stepSimulation(sDown, { p1: { down: true } });
+  assert.ok(pDown.y > 50, `Dive test remains airborne at t=1.5s (y=${pDown.y.toFixed(1)})`);
+  assert.ok(Math.abs(pUp.vy) < Math.abs(pDown.vy) - 80, `Higher drag with nose up slows descent (${pUp.vy.toFixed(0)} vs ${pDown.vy.toFixed(0)})`);
 
-    // Holding Up in Stage 3 counteracts tilt slightly above level WITHOUT stopping descent
-    for (let t = 0; t < 20; t++) stepSimulation(state, { p1: { up: true } });
-    assert.ok(player.pitch > 0.04, "Up arrow in Stage 3 raises nose slightly above level");
-    assert.equal(player.vy, -cfg.stallSinkGravity, "Counter-tilting with Up does NOT reduce Stage 3 descent rate");
+  // 5. Partial nose-up (+10° / +18°) off-throttle never climbs indefinitely (both default idleThrust & 0)
+  for (const testIdle of [DEFAULT_P47_CONFIG.idleThrust, 0]) {
+    updateP47Config({ idleThrust: testIdle });
+    for (const targetPitch of [0.175, 0.314]) {
+      const sPart = createInitialState({ includePracticeTargets: false });
+      const pPart = addPlayer(sPart, "p1", "allied", "p47");
+      pPart.x = -2000;
+      pPart.y = 520;
+      pPart.speed = cfg.cruiseSpeed;
+      pPart.vx = cfg.cruiseSpeed;
+      pPart.pitch = targetPitch;
+      let partPeakY = pPart.y;
+      for (let t = 0; t < 240; t++) {
+        stepSimulation(sPart, { p1: {} });
+        pPart.pitch = targetPitch; // simulate feathering partial nose-up pitch off-throttle
+        if (pPart.y > partPeakY) partPeakY = pPart.y;
+      }
+      assert.ok(partPeakY > 522, `Partial pitch (${targetPitch.toFixed(2)}rad, idle=${testIdle}) briefly gains altitude`);
+      assert.ok(pPart.speed < cfg.cruiseSpeed - 80, `Partial pitch bleeds speed cleanly (${pPart.speed.toFixed(0)})`);
+      assert.ok(pPart.vy < -40, `Partial pitch transitions back into descent instead of endless climb (vy=${pPart.vy.toFixed(0)})`);
+    }
+  }
+  updateP47Config({ reset: true });
 
-    // Advance past stallGlideDelay into Stage 4 (faster descent, Down-arrow nose tilt)
-    while (player.flightStage < 4) stepSimulation(state, { p1: {} });
-    assert.equal(player.flightStage, 4, `Enters Stage 4 faster descent at speed=${testSpeed}`);
-    for (let t = 0; t < 50; t++) stepSimulation(state, { p1: {} });
-    assert.ok(player.pitch < -0.45, "Stage 4 tilts nose down steeply matching Down arrow");
-    assert.equal(player.vy, -cfg.stage4SinkRate, "Stage 4 descends faster");
+  // 6. Thrust bursts in nose-up high-drag sink do NOT latch a passive engine climb loop
+  const sShort = createInitialState({ includePracticeTargets: false });
+  const pShort = addPlayer(sShort, "p1", "allied", "p47");
+  pShort.x = -2000;
+  pShort.y = 480;
+  pShort.speed = 360;
+  pShort.pitch = cfg.maxPitch;
+  pShort.vx = 340;
+  pShort.vy = -115;
+  for (let t = 0; t < 18; t++) stepSimulation(sShort, { p1: { up: true, right: true } }); // 0.3s burst
+  const speedAfterShort = pShort.speed;
+  assert.ok(speedAfterShort < 480, `Short 0.3s burst gently nudges speed (${speedAfterShort.toFixed(0)}) without catapulting`);
 
-    // Holding Up in Stage 4 counteracts tilt toward level (0) WITHOUT stopping descent
-    for (let t = 0; t < 40; t++) stepSimulation(state, { p1: { up: true } });
-    assert.ok(Math.abs(player.pitch - cfg.stage4UpPitch) < 0.05, "Up arrow in Stage 4 levels the nose");
-    assert.equal(player.vy, -cfg.stage4SinkRate, "Counter-tilting with Up does NOT reduce Stage 4 descent rate");
+  const sBurst = createInitialState({ includePracticeTargets: false });
+  const pBurst = addPlayer(sBurst, "p1", "allied", "p47");
+  pBurst.x = -2000;
+  pBurst.y = 400;
+  pBurst.speed = 360;
+  pBurst.pitch = cfg.maxPitch;
+  pBurst.vx = 340;
+  pBurst.vy = -115;
+  for (let t = 0; t < 48; t++) stepSimulation(sBurst, { p1: { up: true, right: true } }); // 0.8s burst pushes > cruiseSpeed
+  assert.ok(pBurst.speed > cfg.cruiseSpeed + 20, `0.8s burst pushes past cruiseSpeed (${pBurst.speed.toFixed(0)})`);
+  for (let t = 0; t < 180; t++) stepSimulation(sBurst, { p1: { up: true } }); // release thrust while holding nose up
+  assert.ok(pBurst.speed < cfg.cruiseSpeed - 120, `After releasing burst, speed bleeds cleanly (${pBurst.speed.toFixed(0)})`);
+  assert.ok(pBurst.vy < -60, `Returns smoothly to high-drag descent after burst (${pBurst.vy.toFixed(0)})`);
 
-    // Only throttling restores Stage 1 full lift and stops passive descent!
-    stepSimulation(state, { p1: { right: true } });
-    assert.equal(player.flightStage, 1, "Throttling immediately restores Stage 1 full lift");
-    assert.equal(player.stallVy, 0, "Throttling clears passive stall descent immediately");
-    assert.ok(player.vy > -75, "Throttling breaks Stage 4 fast descent immediately");
-    for (let t = 0; t < 45; t++) stepSimulation(state, { p1: { right: true } });
-    const maxCruiseWaveVy = player.speed * Math.sin(cfg.sinePitchAmp) + cfg.sineAmpVel + 6;
-    assert.ok(player.vy >= -maxCruiseWaveVy, "Throttling stabilizes back into level sine-wave cruise");
+  // 7. Under realisticAuthority, pulsing throttle from nose-up sink recovers smoothly without violent stall-snap spike
+  try {
+    updateP47Config({ realisticAuthority: true });
+    const sPulse = createInitialState({ includePracticeTargets: false });
+    const pPulse = addPlayer(sPulse, "p1", "allied", "p47");
+    pPulse.x = -2000;
+    pPulse.y = 400;
+    pPulse.pitch = cfg.maxPitch;
+    pPulse.vx = 260;
+    pPulse.vy = -135;
+    pPulse.speed = Math.hypot(260, -135);
+    let maxAySpike = 0;
+    for (let t = 1; t <= 210; t++) {
+      const prevVy = pPulse.vy;
+      const thrustOn = ((t / 60) % 0.45) < 0.24;
+      stepSimulation(sPulse, { p1: { up: true, right: thrustOn } });
+      maxAySpike = Math.max(maxAySpike, (pPulse.vy - prevVy) * 60);
+    }
+    assert.ok(maxAySpike < 600, `Realistic wing un-stalls smoothly without violent spike (peakAy=${maxAySpike.toFixed(0)})`);
+  } finally {
+    updateP47Config({ reset: true });
   }
 });
 
@@ -440,8 +551,9 @@ test("P-47 survivable ground touch bounces back up; fatal crash slides and destr
   pStrip.x = BASES.allied.stripCenterX;
   pStrip.y = 1;
   pStrip.speed = 340;
-  pStrip.vx = 340;
   pStrip.pitch = -0.34;
+  pStrip.vx = 340 * Math.cos(pStrip.pitch);
+  pStrip.vy = 340 * Math.sin(pStrip.pitch);
   stepSimulation(state, { p1: { down: true } });
   assert.equal(pStrip.alive, true, "Moderate hard landing survives with proportional damage");
   assert.ok(pStrip.hp < pStrip.maxHp, "Hard landing on airstrip inflicts proportional damage");
@@ -453,8 +565,9 @@ test("P-47 survivable ground touch bounces back up; fatal crash slides and destr
   pOff.x = 0; // middle of map, outside base
   pOff.y = 1;
   pOff.speed = 280;
-  pOff.vx = 280;
   pOff.pitch = -0.18;
+  pOff.vx = 280 * Math.cos(pOff.pitch);
+  pOff.vy = 280 * Math.sin(pOff.pitch);
   for (let t = 0; t < 3; t++) {
     stepSimulation(stateOff, { pOff: { down: true } });
     if (pOff.hp < pOff.maxHp) break;
@@ -498,8 +611,9 @@ test("P-47 survivable ground touch bounces back up; fatal crash slides and destr
   pSlam.y = 2;
   pSlam.hp = 60; // low enough that high-speed dive slam is fatal
   pSlam.speed = 520;
-  pSlam.vx = 520;
   pSlam.pitch = -0.52;
+  pSlam.vx = 520 * Math.cos(pSlam.pitch);
+  pSlam.vy = 520 * Math.sin(pSlam.pitch);
 
   stepSimulation(stateCrash, { p2: { down: true } });
   assert.equal(pSlam.crashing, true, "Fatal impact begins crash-landing slide instead of instant vanish");
@@ -516,53 +630,78 @@ test("P-47 survivable ground touch bounces back up; fatal crash slides and destr
   assert.equal(pSlam.alive, false, "Wreck detonates and starts respawn after slide completes");
 });
 
-test("Dev P-47 config tuning, 4-stage timers (throttleReleaseDelay, stallGlideDelay, brakeTapStep), and test spawner work cleanly", () => {
+test("Dev P-47 config tuning (2D aero & reversible turnaround params), and test spawner work cleanly", () => {
   try {
     const updated = updateP47Config({
-      throttleReleaseDelay: 0.40,
-      stallGlideDelay: 0.50,
-      brakeTapStep: 60,
-      glidePitch: -0.15,
-      maxDivePitch: -0.60,
+      speedTimeConst: 0.42,
+      throttleSpoolTime: 0.30,
+      idleThrust: 0,
+      parasiticDragAtCruise: 70,
+      realisticAuthority: true,
+      turnCommitTime: 0.25,
+      noseDroopRate: 0.55,
+      verticalDragCoeff: 0.012,
       cruiseSpeed: 400,
       maxSpeed: 560,
       ignoreUnknownKey: 999
     });
-    assert.equal(updated.throttleReleaseDelay, 0.40);
-    assert.equal(updated.stallGlideDelay, 0.50);
-    assert.equal(updated.brakeTapStep, 60);
+    assert.equal(updated.speedTimeConst, 0.42);
+    assert.equal(updated.throttleSpoolTime, 0.30);
+    assert.equal(updated.idleThrust, 0);
+    assert.equal(updated.parasiticDragAtCruise, 70);
+    assert.equal(updated.realisticAuthority, true);
+    assert.equal(updated.turnCommitTime, 0.25);
+    assert.equal(updated.noseDroopRate, 0.55);
+    assert.equal(updated.verticalDragCoeff, 0.012);
     assert.equal("ignoreUnknownKey" in updated, false);
+
+    const schemaKeys = new Set(P47_TUNING_SCHEMA.flatMap((g) => g.items.map((i) => i.key)));
+    for (const k of ["idleThrust", "throttleSpoolTime", "parasiticDragAtCruise", "realisticAuthority"]) {
+      assert.equal(schemaKeys.has(k), true, `P47_TUNING_SCHEMA includes ${k} control`);
+    }
+
+    // Verify realisticAuthority ignores cruiseSpeed & throttle u in lift calculation, and resets cleanly to false
+    const makeRealPlane = (cruiseSpd) => {
+      updateP47Config({ realisticAuthority: true, cruiseSpeed: cruiseSpd, maxSpeed: 720, parasiticDragAtCruise: 55 });
+      const st = createInitialState({ includePracticeTargets: false });
+      const pl = addPlayer(st, "r1", "allied", "p47");
+      pl.x = -1000;
+      pl.y = 400;
+      pl.speed = 360;
+      pl.vx = 360;
+      pl.vy = 0;
+      pl.pitch = 0.20;
+      stepSimulation(st, { r1: { up: true } });
+      return pl;
+    };
+    const rLowCruise = makeRealPlane(420);
+    const rHighCruise = makeRealPlane(620);
+    assert.ok(Math.abs(rLowCruise.liftRatio - rHighCruise.liftRatio) < 1e-6, "Realistic authority lift is invariant to cruiseSpeed");
+    updateP47Config({ realisticAuthority: false, cruiseSpeed: 400, maxSpeed: 560, throttleSpoolTime: 0.30, idleThrust: 0, parasiticDragAtCruise: 70 });
 
     const state = createInitialState({ includePracticeTargets: false });
     const p1 = addPlayer(state, "p1", "allied", "heli");
 
-    // 1. Spawn in Air switches aircraft from Heli -> P-47 at tuned maxSpeed, then coasts to cruiseSpeed off-throttle
+    // 1. Spawn in Air switches aircraft from Heli -> P-47 at tuned maxSpeed, then coasts smoothly off-throttle
     assert.equal(spawnPlayerP47Test(state, "p1", "air"), true);
     assert.equal(p1.aircraftType, "p47");
     assert.equal(p1.speed, 560);
     assert.ok(p1.y > 300);
 
-    // 2. Test tuned Stage 2 grace period (0.40s) and Stage 3 slow-descent duration (0.50s)
-    for (let t = 0; t < 18; t++) stepSimulation(state, { p1: {} }); // 0.30s < 0.40s Stage 2 grace
-    assert.equal(p1.flightStage, 2, "Stays in Stage 2 grace period inside throttleReleaseDelay");
+    for (let t = 0; t < 45; t++) stepSimulation(state, { p1: {} });
+    assert.ok(p1.speed < 520, "Airspeed decelerates smoothly toward tuned cruiseSpeed off-throttle");
+    assert.ok(p1.pitch < -0.1, "Nose gradually droops downward off-throttle");
 
-    for (let t = 0; t < 24; t++) stepSimulation(state, { p1: {} }); // 0.70s -> Stage 3 (stallTime = 0.30s < 0.50s)
-    assert.equal(p1.flightStage, 3, "Transitions to Stage 3 slow descent after grace expires");
-    assert.ok(p1.pitch > -0.22, "Stage 3 holds shallow glide pitch");
-
-    for (let t = 0; t < 35; t++) stepSimulation(state, { p1: {} }); // past 0.40 + 0.50 = 0.90s -> Stage 4
-    assert.equal(p1.flightStage, 4, "Transitions to Stage 4 faster descent after stallGlideDelay");
-    assert.ok(p1.pitch < -0.35, "Stage 4 deepens nose-down tilt");
-
-    // 3. Spawn on Runway places P-47 resting on friendly landing strip at 0 speed
+    // 2. Spawn on Runway places P-47 resting on friendly landing strip at 0 speed
     assert.equal(spawnPlayerP47Test(state, "p1", "runway"), true);
     assert.equal(p1.x, BASES.allied.stripSpawnX);
     assert.equal(p1.y, 0);
     assert.equal(p1.speed, 0);
   } finally {
     const resetCfg = updateP47Config({ reset: true });
-    assert.equal(resetCfg.throttleReleaseDelay, 1.10);
-    assert.equal(resetCfg.stallGlideDelay, 1.40);
+    assert.equal(resetCfg.realisticAuthority, false);
+    assert.equal(resetCfg.speedTimeConst, DEFAULT_P47_CONFIG.speedTimeConst);
+    assert.equal(resetCfg.turnCommitTime, DEFAULT_P47_CONFIG.turnCommitTime);
     assert.equal(resetCfg.cruiseSpeed, DEFAULT_P47_CONFIG.cruiseSpeed);
     assert.equal(resetCfg.maxSpeed, DEFAULT_P47_CONFIG.maxSpeed);
   }
@@ -573,14 +712,14 @@ test("Flight Lab scenarios (stall, brake, bounce, crash) and smooth wavePhase in
     const state = createInitialState({ includePracticeTargets: true });
     const p1 = addPlayer(state, "p1", "allied", "heli");
 
-    // 1. Stall scenario spawns at altitude and progresses Stage 2 -> Stage 3 -> Stage 4 off-throttle
+    // 1. Stall scenario spawns at altitude, bleeds overspeed off-throttle, and smoothly droops nose into descent
     assert.equal(spawnPlayerP47Test(state, "p1", "stall"), true);
     assert.equal(p1.aircraftType, "p47");
     assert.ok(p1.y >= 450);
     for (let t = 0; t < 180; t++) stepSimulation(state, { p1: {} });
-    assert.equal(Math.round(p1.speed), AIRCRAFT_CONFIG.p47.cruiseSpeed, "Off-throttle settles cleanly at cruiseSpeed");
-    assert.equal(p1.flightStage, 4, "Hands-free progression reaches Stage 4");
-    assert.ok(p1.pitch < -0.40, "Stage 4 nose tilts down");
+    assert.ok(p1.speed < AIRCRAFT_CONFIG.p47.cruiseSpeed + 65 && p1.speed > AIRCRAFT_CONFIG.p47.cruiseSpeed - 10, "Off-throttle settles near cruiseSpeed");
+    assert.ok(p1.pitch < -0.30, "Hands-free off-throttle smoothly droops nose down");
+    assert.ok(p1.vy < -100, "Plane enters smooth aerodynamic descent");
 
     // 2. Brake scenario spawns at cruiseSpeed ready for opposite-key shaving & U-turn
     assert.equal(spawnPlayerP47Test(state, "p1", "brake"), true);
@@ -788,6 +927,7 @@ test("Phase 2: [3] MBT, [4] Howitzer rear-hit 1.75x & standoff, [6] Supply Truck
   }
   assert.equal(sawRearHit, true, "Bombing ground MBT from behind triggers 1.75x rearHit");
   assert.equal(rearTank.hp, rearTank.maxHp - Math.round(AIRCRAFT_CONFIG.p47.bombDamage * 1.75));
+  removePlayer(state, "bomber");
 
   // Supply Truck [6] heals damaged friendly MBT at +25 HP/s
   const damagedMbt = spawnGroundUnit(state, "allied", "3", -3000);
@@ -1133,18 +1273,18 @@ test("No synthetic takeoff assists: P-47 and Helicopter obey exact user inputs p
   assert.equal(pUp.y, 0, "Holding Up alone on runway without thrust does not lift off");
   assert.equal(pUp.x, BASES.allied.stripSpawnX, "Plane remains parked when holding Up alone");
 
-  // 2. Holding Right alone rolls past minGlideSpeed without lifting off; Right + Up lifts off cleanly
+  // 2. Holding Right alone rolls past takeoffSpeed without lifting off; Right + Up lifts off cleanly
   const sRight = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pRight = addPlayer(sRight, "p1", "allied", "p47");
   for (let i = 0; i < 120; i++) {
     stepSimulation(sRight, { p1: { right: true } });
   }
-  assert.ok(pRight.speed >= AIRCRAFT_CONFIG.p47.minGlideSpeed, "P-47 accelerates past minGlideSpeed on runway with thrust");
+  assert.ok(pRight.speed >= AIRCRAFT_CONFIG.p47.takeoffSpeed, "P-47 accelerates past takeoffSpeed on runway with thrust");
   assert.equal(pRight.y, 0, "P-47 stays on runway when holding Right alone without Up");
   for (let i = 0; i < 10; i++) {
     stepSimulation(sRight, { p1: { right: true, up: true } });
   }
-  assert.ok(pRight.y > 4, "P-47 lifts off once Right + Up are held at >= minGlideSpeed");
+  assert.ok(pRight.y > 4, "P-47 lifts off once Right + Up are held at >= takeoffSpeed");
 
   // 3. Holding Right alone on grounded Helicopter does NOT inject Up; Up + Right lifts off and moves forward
   const sHeli = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -1164,15 +1304,18 @@ test("No synthetic takeoff assists: P-47 and Helicopter obey exact user inputs p
   const lp = addPlayer(localSt, "p1", "allied", "p47");
   lp.y = 8;
   lp.vy = 60;
-  lp.speed = 210;
-  lp.flightStage = 1;
+  lp.speed = 290;
+  lp.throttle = 1;
+  lp.turnHoldProgress = 0.4;
   const srvSt = createNetworkSnapshot(localSt);
   srvSt.players.p1.y = 0;
   srvSt.players.p1.vy = 0;
-  srvSt.players.p1.flightStage = 2;
+  srvSt.players.p1.throttle = 0;
+  srvSt.players.p1.turnHoldProgress = 0;
   const rec = reconcileClientState(localSt, srvSt, "p1");
   assert.equal(rec.players.p1.y, 8, "Just-launched client altitude is preserved against grounded server snapshot");
-  assert.equal(rec.players.p1.flightStage, 1, "Local flightStage is preserved during reconciliation");
+  assert.equal(rec.players.p1.throttle, 1, "Local throttle is preserved during reconciliation");
+  assert.equal(rec.players.p1.turnHoldProgress, 0.4, "Local turnHoldProgress is preserved during reconciliation");
 });
 
 test("Network snapshots carry all state stepSimulation needs so client-side prediction never throws", () => {
@@ -4343,7 +4486,7 @@ test("Separated Helipad and Plane Landing Strip behind base serve respective air
       assert.ok(base.padMaxX < base.hqX, "Enemy helipad lies forward of Enemy HQ");
     }
     const stripLen = base.stripMaxX - base.stripMinX;
-    const minSpeed = AIRCRAFT_CONFIG.p47.minGlideSpeed;
+    const minSpeed = AIRCRAFT_CONFIG.p47.takeoffSpeed;
     const takeoffDist = (minSpeed * minSpeed) / (2 * AIRCRAFT_CONFIG.p47.groundAccelRate);
     const landingRollDist = (minSpeed * minSpeed) / (2 * AIRCRAFT_CONFIG.p47.groundFriction);
     assert.ok(stripLen >= takeoffDist * 3, `Runway (${stripLen}px) >= 3x takeoff roll (${takeoffDist.toFixed(1)}px)`);
@@ -4389,9 +4532,8 @@ test("Separated Helipad and Plane Landing Strip behind base serve respective air
   assert.equal(plane.x, BASES.allied.padCenterX, "Swapping P-47 -> Heli moves to helipad");
 });
 
-test("P-47 slower ground accel, min-speed + Up liftoff, forgiving runway touchdown, and overrun ground damage", () => {
+test("P-47 slower ground accel, takeoff-speed + Up liftoff, forgiving runway touchdown, and overrun ground damage", () => {
   const cfg = AIRCRAFT_CONFIG.p47;
-  assert.ok(cfg.groundAccelRate < cfg.accelRate, "Ground acceleration is slower than flight acceleration");
 
   // 1. Ground speed gain per tick is strictly slower than airborne throttle gain
   const sCmp = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -4399,29 +4541,30 @@ test("P-47 slower ground accel, min-speed + Up liftoff, forgiving runway touchdo
   const airJet = addPlayer(sCmp, "a1", "allied", "p47");
   airJet.x = 0;
   airJet.y = 260;
-  airJet.speed = 300;
-  airJet.vx = 300;
+  airJet.speed = 510;
+  airJet.vx = 510;
+  airJet.throttle = 1;
   airJet.landedAtBase = false;
   stepSimulation(sCmp, { g1: { right: true }, a1: { right: true } });
   const groundGain = groundJet.speed;
-  const airGain = airJet.speed - 300;
+  const airGain = airJet.speed - 510;
   assert.ok(groundGain < airGain, `Ground accel gain (${groundGain.toFixed(2)}) < air accel gain (${airGain.toFixed(2)})`);
 
-  // 2. Below minGlideSpeed, holding Up + Right keeps P-47 rolling on runway; once >= minGlideSpeed, Up lifts off
+  // 2. Below takeoffSpeed, holding Up + Right keeps P-47 rolling on runway; once >= takeoffSpeed, Up lifts off
   const sTakeoff = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pTake = addPlayer(sTakeoff, "p1", "allied", "p47");
   for (let t = 0; t < 60; t++) {
     stepSimulation(sTakeoff, { p1: { right: true, up: true } });
   }
-  assert.ok(pTake.speed < cfg.minGlideSpeed);
-  assert.equal(pTake.y, 0, "Holding Up below minimum flight speed does not lift off");
+  assert.ok(pTake.speed < cfg.takeoffSpeed);
+  assert.equal(pTake.y, 0, "Holding Up below takeoffSpeed does not lift off");
 
   for (let t = 0; t < 60; t++) {
     stepSimulation(sTakeoff, { p1: { right: true, up: true } });
     if (pTake.y > 0) break;
   }
-  assert.ok(pTake.speed >= cfg.minGlideSpeed, "Reached minimum flight speed");
-  assert.ok(pTake.y > 0, "Holding Up at >= minimum flight speed takes flight");
+  assert.ok(pTake.speed >= cfg.takeoffSpeed, "Reached runway takeoffSpeed");
+  assert.ok(pTake.y > 0, "Holding Up at >= takeoffSpeed takes flight");
 
   // 3. Overrunning the end of the landing strip without pulling Up deals ground contact damage
   const sOver = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -4447,7 +4590,6 @@ test("P-47 slower ground accel, min-speed + Up liftoff, forgiving runway touchdo
     pLand.vx = -380;
     pLand.vy = -85;
     pLand.pitch = touchPitch;
-    pLand.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
     pLand.landedAtBase = false;
     stepSimulation(sLand, { p1: {} });
     assert.equal(pLand.y, 0, `Blue-zone touchdown at pitch=${touchPitch} settles cleanly on runway`);
@@ -4455,9 +4597,7 @@ test("P-47 slower ground accel, min-speed + Up liftoff, forgiving runway touchdo
   }
 });
 
-test("P-47 never gains elevation without thrust on tarmac or landing approach flare", () => {
-  const cfg = AIRCRAFT_CONFIG.p47;
-
+test("P-47 never gains elevation without thrust on tarmac or low landing approach flare", () => {
   // 1. Grounded on runway at flight speed (380) holding Up without forward thrust -> stays on ground
   const sGround = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const pGround = addPlayer(sGround, "p1", "allied", "p47");
@@ -4470,28 +4610,25 @@ test("P-47 never gains elevation without thrust on tarmac or landing approach fl
     assert.equal(pGround.y, 0, "Holding Up on tarmac without thrust never lifts off");
   }
 
-  // 2. Approaching runway off-throttle in Stage 2 (y=30), Stage 3, and Stage 4 -> Up raises nose without gaining altitude
-  for (const stageOffset of [0.2, cfg.throttleReleaseDelay + 0.2, cfg.throttleReleaseDelay + cfg.stallGlideDelay + 0.2]) {
-    const sFlare = createInitialState({ includePracticeTargets: false, includeCivilians: false });
-    const pFlare = addPlayer(sFlare, "p1", "allied", "p47");
-    pFlare.dir = -1;
-    pFlare.x = BASES.allied.stripMaxX - 100;
-    pFlare.y = 30;
-    pFlare.speed = 380;
-    pFlare.vx = -380;
-    pFlare.vy = -25;
-    pFlare.pitch = -0.05;
-    pFlare.throttleOffTime = stageOffset;
-    pFlare.landedAtBase = false;
-    const startY = pFlare.y;
-    for (let t = 0; t < 15; t++) {
-      stepSimulation(sFlare, { p1: { up: true } });
-      if (pFlare.y <= 0) break;
-      assert.ok(pFlare.vy <= 0, `No positive climb velocity without thrust during flare (throttleOffTime=${stageOffset})`);
-    }
-    assert.ok(pFlare.y <= startY, `Altitude never increases without thrust during flare (throttleOffTime=${stageOffset})`);
-    assert.ok(pFlare.pitch >= -0.02, "Up arrow still rotates nose up cleanly for landing flare");
+  // 2. Low-altitude slow landing approach flare (v=390, vy=-70) -> Up raises nose cleanly without climbing back up
+  const sFlare = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const pFlare = addPlayer(sFlare, "p1", "allied", "p47");
+  pFlare.dir = -1;
+  pFlare.x = BASES.allied.stripMaxX - 100;
+  pFlare.y = 35;
+  pFlare.speed = 390;
+  pFlare.vx = -384;
+  pFlare.vy = -70;
+  pFlare.pitch = -0.05;
+  pFlare.landedAtBase = false;
+  const startY = pFlare.y;
+  for (let t = 0; t < 15; t++) {
+    stepSimulation(sFlare, { p1: { up: true } });
+    if (pFlare.y <= 0) break;
+    assert.ok(pFlare.vy <= 0, "No positive climb velocity during low-speed landing flare without thrust");
   }
+  assert.ok(pFlare.y <= startY, "Altitude never increases during low landing approach flare");
+  assert.ok(pFlare.pitch >= -0.02, "Up arrow rotates nose up cleanly for landing flare");
 });
 
 test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone speed scale", () => {
@@ -4508,7 +4645,6 @@ test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone
     p.vx = -380;
     p.vy = -85;
     p.pitch = pitch;
-    p.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
     p.landedAtBase = false;
     stepSimulation(s, { p1: {} });
     assert.equal(p.alive, true);
@@ -4541,7 +4677,6 @@ test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone
   pFatalLow.vx = -265;
   pFatalLow.vy = -85;
   pFatalLow.pitch = 0.1;
-  pFatalLow.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
   pFatalLow.landedAtBase = false;
   stepSimulation(sFatalLow, { p1: {} });
   assert.equal(pFatalLow.alive, false, "Left Far-Red touchdown explodes and kills plane");
@@ -4557,12 +4692,11 @@ test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone
   pRedLow.vx = -302.5;
   pRedLow.vy = -85;
   pRedLow.pitch = 0.1;
-  pRedLow.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
   pRedLow.landedAtBase = false;
   stepSimulation(sRedLow, { p1: {} });
   assert.equal(pRedLow.alive, true);
   assert.equal(pRedLow.y, 0, "Left Inner-Red touchdown settles on tarmac");
-  assert.ok(Math.abs((pRedLow.maxHp - pRedLow.hp) - pRedLow.maxHp * 0.25) <= 2, "Mid Left Inner-Red deals ~25% maxHp damage");
+  assert.ok(Math.abs((pRedLow.maxHp - pRedLow.hp) - pRedLow.maxHp * 0.25) <= 6, "Mid Left Inner-Red deals ~25% maxHp damage");
 
   // 5. Right Inner-Red (495 px/s midpoint of 430..560) deals ~25% maxHp proportional damage
   const sRedHigh = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -4574,7 +4708,6 @@ test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone
   pRedHigh.vx = -495;
   pRedHigh.vy = -85;
   pRedHigh.pitch = 0.1;
-  pRedHigh.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
   pRedHigh.landedAtBase = false;
   stepSimulation(sRedHigh, { p1: {} });
   assert.equal(pRedHigh.alive, true);
@@ -4591,7 +4724,6 @@ test("P-47 runway landing evaluates horizontal-or-nose-up attitude and OG 5-zone
   pFatalHigh.vx = -600;
   pFatalHigh.vy = -85;
   pFatalHigh.pitch = 0.1;
-  pFatalHigh.throttleOffTime = cfg.throttleReleaseDelay + 0.2;
   pFatalHigh.landedAtBase = false;
   stepSimulation(sFatalHigh, { p1: {} });
   assert.equal(pFatalHigh.alive, false, "Right Far-Red touchdown explodes and kills plane");

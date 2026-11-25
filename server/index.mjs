@@ -132,12 +132,7 @@ function persistP47ConfigToFile(config) {
     const endIdx = src.indexOf(endToken, startIdx);
     if (endIdx === -1) return false;
 
-    let block = src.slice(startIdx, endIdx + endToken.length);
-    for (const [key, val] of Object.entries(config)) {
-      if (typeof val !== "number" || !Number.isFinite(val)) continue;
-      const re = new RegExp(`^(\\s*${key}:\\s*)(-?\\d+(?:\\.\\d+)?)`, "m");
-      block = block.replace(re, `$1${val}`);
-    }
+    const block = applyBlockPrimitives(src.slice(startIdx, endIdx + endToken.length), config);
     const nextSrc = src.slice(0, startIdx) + block + src.slice(endIdx + endToken.length);
     if (nextSrc !== src) {
       fs.writeFileSync(constantsPath, nextSrc, "utf8");

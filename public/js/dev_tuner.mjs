@@ -216,8 +216,7 @@ export class DevPhysicsTuner {
       return;
     }
 
-    const stallRange = Math.max(1, cfg.stallSpeed - cfg.minGlideSpeed);
-    const lift = clamp((p.speed - cfg.minGlideSpeed) / stallRange, 0, 1);
+    const lift = clamp(p.liftRatio ?? 1, 0, 1);
     const effPitch = p.effectivePitch ?? p.pitch ?? 0;
     const pitchDeg = (effPitch * 180) / Math.PI;
 

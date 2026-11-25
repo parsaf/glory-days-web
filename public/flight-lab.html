@@ -477,6 +477,20 @@
     }
     .tuner-num:focus { outline: none; border-color: var(--accent); }
     .tuner-desc { font-size: 10px; line-height: 1.25; color: #94a3b8; }
+    .tuner-check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .tuner-check-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
     .cam-group-actions {
       display: flex;
       gap: 6px;
@@ -514,9 +528,13 @@
         </div>
 
         <div class="topbar-right">
-          <label id="wrap-auto-throttle" class="gym-toggle" title="Maintain full Stage 1 throttle hands-free at cruise/max speed">
+          <label id="wrap-auto-throttle" class="gym-toggle" title="Maintain full throttle hands-free">
             <input id="opt-auto-throttle" type="checkbox" />
             <span id="lbl-auto-throttle">Auto-Throttle</span>
+          </label>
+          <label id="wrap-realistic-auth" class="gym-toggle" title="Switch P-47 lift &amp; control authority to pure airspeed (v²) independent of cruiseSpeed and throttle">
+            <input id="opt-realistic-auth" type="checkbox" />
+            <span>Realistic Authority</span>
           </label>
           <label class="gym-toggle" title="Automatically respawn scenario after finishing or crashing">
             <input id="opt-auto-loop" type="checkbox" checked />
@@ -537,9 +555,9 @@
 
       <div id="lab-subbar">
         <div id="scenarios-p47" class="topbar-left">
-          <button class="scen-btn active" data-aircraft="p47" data-scenario="stall" type="button">4-Stage Glide &amp; Descent</button>
-          <button class="scen-btn" data-aircraft="p47" data-scenario="cruise" type="button">Stage 1 Cruise</button>
-          <button class="scen-btn" data-aircraft="p47" data-scenario="brake" type="button">Brake &amp; Turnaround</button>
+          <button class="scen-btn active" data-aircraft="p47" data-scenario="stall" type="button">Aero Glide &amp; Flare</button>
+          <button class="scen-btn" data-aircraft="p47" data-scenario="cruise" type="button">Powered Cruise</button>
+          <button class="scen-btn" data-aircraft="p47" data-scenario="brake" type="button">Reversible Turnaround</button>
           <button class="scen-btn" data-aircraft="p47" data-scenario="weapons" type="button">Weapons &amp; Bombing</button>
           <button class="scen-btn" data-aircraft="p47" data-scenario="bounce" type="button">Bounce Impact</button>
           <button class="scen-btn" data-aircraft="p47" data-scenario="crash" type="button">Crash Slide</button>
@@ -570,17 +588,18 @@
         <div id="overlay-legend">
           <div id="legend-p47" class="legend-row">
             <div class="legend-pill">
-              <span><span class="dot" style="background:#22c55e;"></span>S1 Full Lift</span>
-              <span><span class="dot" style="background:#38bdf8;"></span>S2 Grace Lift</span>
-              <span><span class="dot" style="background:#f59e0b;"></span>S3 Slow Descent</span>
-              <span><span class="dot" style="background:#ef4444;"></span>S4 Fast Descent</span>
+              <span><span class="dot" style="background:#22c55e;"></span>Powered &gt;Cruise</span>
+              <span><span class="dot" style="background:#38bdf8;"></span>Flare / Cruise</span>
+              <span><span class="dot" style="background:#f59e0b;"></span>High-Drag Sink</span>
+              <span><span class="dot" style="background:#ef4444;"></span>Fast Dive</span>
+              <span><span class="dot" style="background:#a855f7;"></span>Turn / Windup</span>
               <span><span class="dot" style="background:#22d3ee;"></span>Bounce</span>
               <span><span class="dot" style="background:#f97316;"></span>Crash Slide</span>
             </div>
             <div class="legend-pill" style="color:#cbd5e1;">
-              <span><span class="kbd">→</span> Throttle</span>
-              <span><span class="kbd">←</span> Tap/Hold Brake→Turn</span>
-              <span><span class="kbd">↑</span><span class="kbd">↓</span> Tilt / Counter</span>
+              <span><span class="kbd">→</span> Thrust</span>
+              <span><span class="kbd">←</span> Hold Turn (Tap Reverts)</span>
+              <span><span class="kbd">↑</span><span class="kbd">↓</span> Pitch / Flare</span>
               <span><span class="kbd">A</span> Gun</span>
               <span><span class="kbd">S</span> Bomb</span>
               <span><span class="kbd">Space</span> Pause</span>
@@ -614,11 +633,10 @@
         <div class="tel-box">
           <div class="tel-head">
             <span>Speed Spectrum</span>
-            <strong id="spec-readout">540 / 540 px/s</strong>
+            <strong id="spec-readout">510 / 720 px/s</strong>
           </div>
           <div id="spec-track">
             <div id="spec-fill"></div>
-            <div id="pin-min-glide" class="spec-pin" style="background:#ef4444;"><span style="color:#fca5a5;">MIN</span></div>
             <div id="pin-takeoff" class="spec-pin" style="background:#38bdf8;"><span style="color:#bae6fd;top:9px;">T/O</span></div>
             <div id="pin-cruise" class="spec-pin" style="background:#22c55e;"><span style="color:#bbf7d0;">CRS</span></div>
             <div id="spec-needle"></div>
@@ -627,29 +645,29 @@
 
         <div class="tel-box">
           <div class="tel-head">
-            <span>Aerodynamic Lift</span>
+            <span>Lift / Gravity</span>
             <strong id="lift-pct" style="color:#22c55e;">100%</strong>
           </div>
           <div class="bar-track"><div id="lift-fill" class="bar-fill" style="width:100%;background:#22c55e;"></div></div>
-          <div class="timer-label" id="tel-phase" style="color:#22c55e;font-weight:800;">STAGE 1 • FULL LIFT</div>
+          <div class="timer-label" id="tel-phase" style="color:#22c55e;font-weight:800;">POWERED • FULL LIFT</div>
         </div>
 
         <div class="tel-box">
           <div class="timer-row">
-            <div class="timer-label"><span>Stage 2 Grace Lift</span><span id="coast-readout">0.00 / 1.10s</span></div>
+            <div class="timer-label"><span>Angle of Attack (AoA)</span><span id="coast-readout">0.0° / 16.0°</span></div>
             <div class="bar-track"><div id="coast-fill" class="bar-fill" style="background:#38bdf8;"></div></div>
           </div>
           <div class="timer-row">
-            <div class="timer-label"><span>Stage 3 Slow Descent</span><span id="stall-readout">0.00 / 1.40s</span></div>
-            <div class="bar-track"><div id="stall-fill" class="bar-fill" style="background:#f59e0b;"></div></div>
+            <div class="timer-label"><span>Turn Windup (Hold ←)</span><span id="stall-readout">0%</span></div>
+            <div class="bar-track"><div id="stall-fill" class="bar-fill" style="background:#a855f7;"></div></div>
           </div>
         </div>
 
         <div class="tel-box">
           <div class="metrics-grid">
             <div class="metric-cell"><span>PITCH</span><strong id="tel-pitch">0.0°</strong></div>
-            <div class="metric-cell"><span>EFF. NOSE</span><strong id="tel-eff-pitch">0.0°</strong></div>
-            <div class="metric-cell"><span>VX / VY</span><strong id="tel-vxvy">540 / 0</strong></div>
+            <div class="metric-cell"><span>PATH γ</span><strong id="tel-eff-pitch">0.0°</strong></div>
+            <div class="metric-cell"><span>VX / VY</span><strong id="tel-vxvy">510 / 0</strong></div>
             <div class="metric-cell"><span>ALT / HP</span><strong id="tel-alt">500m • 200</strong></div>
             <div class="metric-cell"><span>BURST</span><strong id="tel-burst">80/80</strong></div>
             <div class="metric-cell"><span>BOMBS</span><strong id="tel-bombs">12 / 12</strong></div>

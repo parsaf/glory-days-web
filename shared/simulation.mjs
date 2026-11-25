@@ -487,13 +487,16 @@ export function createPlayer(id, team = "allied", aircraftType = "heli", opts = 
     turnDuration: cfg.turnDuration,
     turnStartDir: dir,
     turnStartSpeed: 0,
+    turnHoldProgress: 0,
+    turnFromWindup: false,
+    throttle: 0,
+    aoa: 0,
+    liftRatio: 1,
     airborneTime: 0,
     wavePhase: 0,
     rotorPhase: 0,
     throttleOffTime: 0,
-    stallTime: 0,
     effectivePitch: 0,
-    flightStage: 1,
     prevHInput: 0,
     oppHoldTime: 0,
 
@@ -783,6 +786,8 @@ export function updateP47Config(patch = {}) {
       if (Number.isFinite(num)) {
         AIRCRAFT_CONFIG.p47[key] = num;
       }
+    } else if (typeof DEFAULT_P47_CONFIG[key] === "boolean") {
+      AIRCRAFT_CONFIG.p47[key] = Boolean(rawVal);
     }
   }
   if ("bombDamage" in patch && !("secondaryDamage" in patch)) {
@@ -952,19 +957,22 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
   player.turnDuration = cfg.turnDuration;
   player.dir = dir;
   player.turnStartDir = dir;
+  player.turnHoldProgress = 0;
+  player.turnFromWindup = false;
+  player.throttle = 0;
+  player.aoa = 0;
+  player.liftRatio = 1;
   player.burstReservoir = BURST_MAX_TICKS;
   player.primaryCooldown = 0;
   player.primaryIdleTicks = 0;
   player.secondaryCooldown = 0;
   player.resupplyTicks = 0;
   player.throttleOffTime = 0;
-  player.stallTime = 0;
   player.stallVy = 0;
   player.pitch = 0;
   player.effectivePitch = 0;
   player.airborneTime = 0;
   player.wavePhase = 0;
-  player.flightStage = 1;
   player.prevHInput = 0;
   player.oppHoldTime = 0;
   player.samWarningTicks = 0;
@@ -978,6 +986,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.speed = 0;
     player.vx = 0;
     player.vy = 0;
+    player.liftRatio = 0;
     player.landedAtBase = true;
   } else if (mode === "stall") {
     player.x = player.team === "allied" ? -1400 : 1400;
@@ -985,6 +994,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.speed = cfg.maxSpeed;
     player.vx = dir * player.speed;
     player.vy = 0;
+    player.throttle = 0;
     player.landedAtBase = false;
   } else if (mode === "brake") {
     player.x = player.team === "allied" ? -1000 : 1000;
@@ -992,6 +1002,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.speed = cfg.cruiseSpeed;
     player.vx = dir * player.speed;
     player.vy = 0;
+    player.throttle = 0;
     player.landedAtBase = false;
   } else if (mode === "weapons") {
     player.x = dir * -1200;
@@ -1023,10 +1034,10 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     }
   } else if (mode === "bounce") {
     player.x = player.team === "allied" ? -400 : 400;
-    player.y = 18;
-    player.speed = Math.max(cfg.minGlideSpeed + 60, 280);
-    player.pitch = -0.34;
-    player.effectivePitch = -0.34;
+    player.y = 10;
+    player.speed = 250;
+    player.pitch = -0.14;
+    player.effectivePitch = -0.14;
     player.vx = dir * player.speed * Math.cos(player.pitch);
     player.vy = player.speed * Math.sin(player.pitch);
     player.hp = cfg.maxHp;
@@ -1085,11 +1096,11 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.y = 145;
     player.speed = cfg.cruiseSpeed;
     player.vx = approachDir * cfg.cruiseSpeed;
-    player.vy = 0;
-    player.pitch = 0;
-    player.effectivePitch = 0;
+    player.vy = -25;
+    player.pitch = -0.04;
+    player.effectivePitch = -0.04;
+    player.throttle = 0;
     player.throttleOffTime = 0;
-    player.flightStage = 2;
     player.landedAtBase = false;
   } else {
     player.x = player.team === "allied" ? -1200 : 1200;
@@ -1097,6 +1108,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.speed = cfg.maxSpeed;
     player.vx = dir * cfg.maxSpeed;
     player.vy = 0;
+    player.throttle = 1;
     player.landedAtBase = false;
   }
 
@@ -1136,13 +1148,16 @@ export function spawnPlayerHeliTest(state, playerId, mode = "hover") {
   player.secondaryCooldown = 0;
   player.resupplyTicks = 0;
   player.throttleOffTime = 0;
-  player.stallTime = 0;
+  player.throttle = 0;
+  player.turnHoldProgress = 0;
+  player.turnFromWindup = false;
+  player.aoa = 0;
+  player.liftRatio = 1;
   player.stallVy = 0;
   player.pitch = 0;
   player.effectivePitch = 0;
   player.airborneTime = 0;
   player.wavePhase = 0;
-  player.flightStage = 1;
   player.prevHInput = 0;
   player.oppHoldTime = 0;
   player.samWarningTicks = 0;
@@ -1268,9 +1283,12 @@ export function swapPlayerAircraft(state, playerId, nextType = null) {
   player.pitch = 0;
   player.effectivePitch = 0;
   player.throttleOffTime = 0;
-  player.stallTime = 0;
+  player.throttle = 0;
+  player.turnHoldProgress = 0;
+  player.turnFromWindup = false;
+  player.aoa = 0;
+  player.liftRatio = 1;
   player.wavePhase = 0;
-  player.flightStage = 1;
   player.prevHInput = 0;
   player.oppHoldTime = 0;
   player.crashing = false;
@@ -1670,8 +1688,6 @@ export function updateP47(state, player, input, dt) {
   const hInput = (input.right ? 1 : 0) - (input.left ? 1 : 0);
   const vInput = (input.up ? 1 : 0) - (input.down ? 1 : 0);
   const turnDur = Math.max(0.05, cfg.turnDuration);
-  const graceDur = Math.max(0.05, cfg.throttleReleaseDelay);
-  const stage3Dur = Math.max(0.05, cfg.stallGlideDelay);
 
   // Sync scalar speed if external state/test set vx directly while airborne
   if (player.y > 1 && player.speed === 0 && Math.abs(player.vx) > 10) {
@@ -1682,9 +1698,9 @@ export function updateP47(state, player, input, dt) {
   const isGrounded = player.y <= 0.001 && Math.abs(player.vy) < 5;
   if (isGrounded && player.turnTimer === 0) {
     const groundAccel = cfg.groundAccelRate ?? 160;
-    const groundBrake = cfg.groundBrakeRate ?? 320;
-    const stripFriction = cfg.groundFriction ?? 110;
-    const liftoffSpeed = Math.max(cfg.takeoffSpeed, cfg.minGlideSpeed);
+    const groundBrake = cfg.groundBrakeRate ?? 360;
+    const stripFriction = cfg.groundFriction ?? 180;
+    const liftoffSpeed = cfg.takeoffSpeed ?? 280;
 
     player.y = 0;
     player.vy = 0;
@@ -1694,8 +1710,11 @@ export function updateP47(state, player, input, dt) {
     player.airborneTime = 0;
     player.wavePhase = 0;
     player.throttleOffTime = 0;
-    player.stallTime = 0;
-    player.flightStage = 1;
+    player.throttle = 0;
+    player.turnHoldProgress = 0;
+    player.turnFromWindup = false;
+    player.aoa = 0;
+    player.liftRatio = 0;
     player.oppHoldTime = 0;
     player.prevHInput = hInput;
 
@@ -1729,8 +1748,9 @@ export function updateP47(state, player, input, dt) {
       }
     }
 
-    // Liftoff requires forward thrust, minimum flight speed, and pulling Up
+    // Liftoff requires forward thrust, takeoff speed, and pulling Up
     if (hInput === player.dir && vInput > 0 && player.speed >= liftoffSpeed) {
+      player.throttle = 1;
       player.y = 4;
       player.pitch = 0.22;
       player.effectivePitch = 0.22;
@@ -1746,151 +1766,160 @@ export function updateP47(state, player, input, dt) {
   player.wavePhase = (player.wavePhase || 0) + cfg.sineOmega * dt;
   player.rotorPhase += dt * 24;
 
-  // Wide U-turn with continuous horizontal momentum: vx(p) = startDir * startSpeed * cos(pi * p)
+  // Committed U-turn with continuous horizontal momentum at any airspeed
   if (player.turnTimer > 0) {
     player.turnTimer += dt;
     player.turnDuration = turnDur;
     const p = Math.min(1, player.turnTimer / turnDur);
-    const speed = Math.max(cfg.minGlideSpeed, player.turnStartSpeed);
+    const speed = Math.max(180, player.turnStartSpeed);
     player.vx = player.turnStartDir * speed * Math.cos(Math.PI * p);
-    // Gentle banking altitude arc through the U-turn
-    player.vy = 26 * Math.PI * Math.cos(Math.PI * p) / turnDur;
+    player.vy = (22 * Math.PI * Math.cos(Math.PI * p)) / turnDur;
     player.pitch = 0;
     player.effectivePitch = 0;
+    player.aoa = 0;
     player.x = clamp(player.x + player.vx * dt, MIN_X + 80, MAX_X - 80);
     player.y = clamp(player.y + player.vy * dt, 18, CEILING_Y);
     player.prevHInput = hInput;
     if (player.turnTimer >= turnDur) {
       player.turnTimer = 0;
+      player.turnFromWindup = false;
+      player.turnHoldProgress = 0;
       player.dir = -player.turnStartDir;
       player.speed = speed;
       player.vx = player.dir * speed;
+      player.vy = 0;
       player.oppHoldTime = 0;
       player.throttleOffTime = 0;
-      player.stallTime = 0;
-      player.flightStage = 2;
+      player.throttle = hInput === player.dir ? 1 : 0;
     }
     return "ok";
   }
 
-  // 1. Horizontal Speed Control:
-  // - Throttling (hInput === dir): accelerate up to maxSpeed
-  // - Neutral (hInput === 0): decelerate down to cruiseSpeed ONLY if currently above cruiseSpeed
-  // - Opposite (hInput === -dir): tap shaves brakeTapStep, hold brakes continuously; once at minGlideSpeed, tap or hold executes U-turn
-  const isNewOppPress = hInput === -player.dir && (player.prevHInput || 0) !== -player.dir;
-  if (hInput === player.dir) {
-    player.throttleOffTime = 0;
-    player.stallTime = 0;
-    player.oppHoldTime = 0;
-    player.speed = Math.min(cfg.maxSpeed, player.speed + cfg.accelRate * dt);
-  } else if (hInput === -player.dir) {
-    player.throttleOffTime = (player.throttleOffTime || 0) + dt;
-    player.oppHoldTime = isNewOppPress ? dt : (player.oppHoldTime || 0) + dt;
-
-    if (isNewOppPress && player.speed <= cfg.minGlideSpeed + 1) {
+  // 1. Reversible Turnaround Windup (at any airspeed; opposite key NEVER decelerates!)
+  const commitTime = Math.max(0.05, cfg.turnCommitTime ?? 0.30);
+  const revertTime = Math.max(0.05, cfg.turnRevertTime ?? 0.22);
+  if (hInput === -player.dir) {
+    player.turnHoldProgress = Math.min(1, (player.turnHoldProgress || 0) + dt / commitTime);
+    player.oppHoldTime = (player.oppHoldTime || 0) + dt;
+    if (player.turnHoldProgress >= 1) {
+      player.turnHoldProgress = 0;
+      player.turnFromWindup = true;
       player.turnTimer = dt;
       player.turnDuration = turnDur;
       player.turnStartDir = player.dir;
-      player.turnStartSpeed = Math.max(cfg.minGlideSpeed, player.speed);
-      player.oppHoldTime = 0;
-      player.prevHInput = hInput;
-      return "ok";
-    }
-
-    if (isNewOppPress) {
-      player.speed = Math.max(cfg.minGlideSpeed, player.speed - cfg.brakeTapStep);
-    }
-    player.speed = Math.max(cfg.minGlideSpeed, player.speed - cfg.brakeDecelRate * dt);
-
-    if (player.speed <= cfg.minGlideSpeed + 0.5 && player.oppHoldTime >= (cfg.turnHoldThreshold ?? 0.14)) {
-      player.turnTimer = dt;
-      player.turnDuration = turnDur;
-      player.turnStartDir = player.dir;
-      player.turnStartSpeed = cfg.minGlideSpeed;
+      player.turnStartSpeed = Math.max(180, Math.hypot(player.vx, player.vy));
       player.oppHoldTime = 0;
       player.prevHInput = hInput;
       return "ok";
     }
   } else {
-    player.throttleOffTime = (player.throttleOffTime || 0) + dt;
     player.oppHoldTime = 0;
-    if (player.speed > cfg.cruiseSpeed) {
-      player.speed = Math.max(cfg.cruiseSpeed, player.speed - cfg.dragDecelRate * dt);
+    if ((player.turnHoldProgress || 0) > 0) {
+      player.turnHoldProgress = Math.max(0, player.turnHoldProgress - dt / revertTime);
     }
   }
   player.prevHInput = hInput;
 
-  // 2. Four-Stage Vertical Lift & Tilt Progression (independent of horizontal speed):
-  // Stage 1: Full lift while throttling
-  // Stage 2: Grace period lift off-throttle (Up climbs cleanly while slowly losing lift)
-  // Stage 3: No lift, slow descent, slight nose-down tilt (Up counteracts to slightly above level without stopping descent)
-  // Stage 4: Faster descent, Down-arrow nose-down tilt (Up counteracts to level without stopping descent)
-  let effectivePitch = 0;
-  if (hInput === player.dir) {
-    player.flightStage = 1;
-    player.stallVy = 0;
-    player.stallTime = 0;
-    if (vInput !== 0) {
-      player.pitch = clamp(player.pitch + vInput * cfg.pitchRate * dt, -cfg.maxPitch, cfg.maxPitch);
-    } else if (cfg.pitchLevelRate > 0) {
-      player.pitch *= Math.exp(-cfg.pitchLevelRate * dt);
-    }
-    const waveVelY = Math.cos(player.wavePhase) * cfg.sineAmpVel;
-    const wavePitch = Math.cos(player.wavePhase) * cfg.sinePitchAmp;
-    effectivePitch = clamp(player.pitch + (vInput === 0 ? wavePitch : 0), -cfg.maxPitch, cfg.maxPitch);
-    player.vx = player.dir * player.speed * Math.cos(effectivePitch);
-    player.vy = player.speed * Math.sin(effectivePitch) + (vInput === 0 ? waveVelY : 0);
-  } else if (player.throttleOffTime <= graceDur) {
-    player.flightStage = 2;
-    player.stallTime = 0;
-    const graceRatio = clamp(player.throttleOffTime / graceDur, 0, 1);
-    const graceLift = 1 - graceRatio * 0.35;
-    if (vInput !== 0) {
-      player.pitch = clamp(player.pitch + vInput * cfg.pitchRate * dt, -cfg.maxPitch, cfg.maxPitch);
-    } else if (cfg.pitchLevelRate > 0) {
-      player.pitch *= Math.exp(-cfg.pitchLevelRate * dt);
-    }
-    player.stallVy = graceRatio * graceRatio * cfg.stallSinkGravity * 0.45;
-    const waveVelY = Math.cos(player.wavePhase) * cfg.sineAmpVel * graceLift;
-    const wavePitch = Math.cos(player.wavePhase) * cfg.sinePitchAmp * graceLift;
-    effectivePitch = clamp(player.pitch + (vInput === 0 ? wavePitch : 0), -cfg.maxPitch, cfg.maxPitch);
-    player.vx = player.dir * player.speed * Math.cos(effectivePitch);
-    player.vy = player.speed * Math.sin(effectivePitch) + (vInput === 0 ? waveVelY : 0) - player.stallVy;
-    const base = BASES[player.team];
-    const inLandingFlareZone = player.y <= 120 && player.x >= base.stripMinX - 220 && player.x <= base.stripMaxX + 220;
-    if (inLandingFlareZone || (hInput === -player.dir && player.y <= 120)) {
-      player.vy = Math.min(-Math.max(player.stallVy, 12), player.vy);
-    }
-  } else if (player.throttleOffTime - graceDur <= stage3Dur) {
-    player.flightStage = 3;
-    player.stallTime = player.throttleOffTime - graceDur;
-    if (vInput > 0) {
-      player.pitch += (cfg.stage3UpPitch - player.pitch) * Math.min(1, dt * cfg.pitchRate * 2.4);
-    } else if (vInput < 0) {
-      player.pitch = clamp(player.pitch - cfg.pitchRate * dt, -cfg.maxPitch, cfg.maxPitch);
-    } else {
-      player.pitch += (cfg.glidePitch - player.pitch) * Math.min(1, dt * cfg.divePitchRate);
-    }
-    effectivePitch = clamp(player.pitch, -cfg.maxPitch, cfg.maxPitch);
-    const extraDown = player.pitch < cfg.glidePitch ? (cfg.glidePitch - player.pitch) * player.speed * 0.6 : 0;
-    player.stallVy = cfg.stallSinkGravity + extraDown;
-    player.vx = player.dir * player.speed * Math.cos(effectivePitch);
-    player.vy = -player.stallVy;
+  // 2. Smooth Engine Throttle Spool & Continuous Nose Pitch
+  const isThrottling = hInput === player.dir;
+  const uTarget = isThrottling ? 1 : 0;
+  const prevThrottle = player.throttle ?? 0;
+  const baseSpool = Math.max(0.03, cfg.throttleSpoolTime ?? 0.24);
+  const spoolTau = isThrottling ? baseSpool : baseSpool * 0.7;
+  const u = clamp(prevThrottle + (uTarget - prevThrottle) * (1 - Math.exp(-dt / spoolTau)), 0, 1);
+  player.throttle = u;
+  player.throttleOffTime = isThrottling ? 0 : (player.throttleOffTime || 0) + dt;
+
+  const droopTarget = cfg.noseDroopTarget ?? -0.48;
+  const droopRate = cfg.noseDroopRate ?? 0.45;
+  if (vInput !== 0) {
+    player.pitch = clamp(player.pitch + vInput * cfg.pitchRate * dt, -cfg.maxPitch, cfg.maxPitch);
+  } else if (isThrottling) {
+    player.pitch *= Math.exp(-cfg.pitchLevelRate * dt);
   } else {
-    player.flightStage = 4;
-    player.stallTime = player.throttleOffTime - graceDur;
-    const stage4TargetDown = cfg.maxDivePitch;
-    if (vInput > 0) {
-      player.pitch += (cfg.stage4UpPitch - player.pitch) * Math.min(1, dt * cfg.pitchRate * 2.4);
-    } else {
-      player.pitch += (stage4TargetDown - player.pitch) * Math.min(1, dt * cfg.divePitchRate);
-    }
-    const minClampPitch = Math.min(-cfg.maxPitch, stage4TargetDown);
-    effectivePitch = clamp(player.pitch, minClampPitch, cfg.maxPitch);
-    player.stallVy = cfg.stage4SinkRate;
-    player.vx = player.dir * player.speed * Math.cos(effectivePitch);
-    player.vy = -player.stallVy;
+    player.pitch += (droopTarget - player.pitch) * (1 - Math.exp(-droopRate * dt));
   }
+  player.pitch = clamp(player.pitch, -cfg.maxPitch, cfg.maxPitch);
+
+  // 3. Lightweight 2D Aerodynamic Force Integration (thrust, AoA drag, belly drag, lift, gravity)
+  const waveScale = vInput === 0 ? u * Math.max(0, 1 - Math.abs(player.pitch) * 4) : 0;
+  const wavePitch = Math.cos(player.wavePhase) * cfg.sinePitchAmp * waveScale;
+  const aeroPitch = clamp(player.pitch + wavePitch, -cfg.maxPitch, cfg.maxPitch);
+
+  const dir = player.dir;
+  let vf = Math.max(40, player.vx * dir);
+  let vy = player.vy;
+  const speed = Math.hypot(vf, vy);
+  const gamma = Math.atan2(vy, Math.max(40, vf));
+  const aoa = clamp(aeroPitch - gamma, -1.2, 1.2);
+  const ux = vf / Math.max(1, speed);
+  const uy = vy / Math.max(1, speed);
+  const cosP = Math.cos(aeroPitch);
+  const sinP = Math.sin(aeroPitch);
+  const sinA = Math.sin(aoa);
+  const sinASq = sinA * sinA;
+
+  const gravity = cfg.gravity ?? 360;
+  const propDamp = 1 / Math.max(0.08, cfg.speedTimeConst ?? 0.34);
+  const cruiseSpd = Math.max(1, cfg.cruiseSpeed);
+  const cd0 = Math.max(0, cfg.parasiticDragAtCruise ?? 55) / (cruiseSpd * cruiseSpd);
+  const idleForce = Math.max(0, cfg.idleThrust ?? 0);
+  // Physical max engine thrust = exact force sustaining maxSpeed against level parasitic + overspeed drag
+  const maxEngineThrust = Math.max(0, cfg.maxSpeed - cfg.cruiseSpeed) * propDamp + cd0 * cfg.maxSpeed * cfg.maxSpeed;
+
+  // Force A: Engine Thrust (smooth spool between tiny constant idleForce and fixed maxEngineThrust)
+  const totalThrust = idleForce + u * (maxEngineThrust - idleForce);
+  const afEngine = totalThrust * cosP;
+  const ayEngine = totalThrust * sinP;
+
+  const realisticAuth = Boolean(cfg.realisticAuthority);
+
+  // Force B: Aerodynamic Drag (parasitic cd0*v^2 + overspeed prop drag above cruise + AoA induced drag + belly vertical drag)
+  const overspeedDrag = Math.max(0, speed - cfg.cruiseSpeed) * propDamp;
+  const inducedScale = realisticAuth ? 1 : (1 - u * 0.85);
+  const aeroDrag = (cd0 + inducedScale * (cfg.inducedDragCoeff ?? 0.0022) * sinASq) * speed * speed + overspeedDrag;
+  const afDrag = -aeroDrag * ux;
+  const fallDragY = vy < 0 ? (cfg.verticalDragCoeff ?? 0.0095) * sinASq * (-vy) * speed : 0;
+  const ayDrag = -aeroDrag * uy + fallDragY;
+
+  // Force C: Aerodynamic Lift perpendicular to velocity (smooth finite-wing curve without aoa^4 stall cliff)
+  const stallAoA = Math.max(0.05, cfg.stallAoA ?? 0.32);
+  const aoaRatio = aoa / stallAoA;
+  const clAoa = (2 * aoaRatio) / (1 + aoaRatio * aoaRatio);
+  const camberFalloff = Math.cos(Math.min(1.1, Math.abs(aoa) * 0.8));
+
+  let liftMag;
+  if (realisticAuth) {
+    // Pure airspeed (v^2) & AoA lift authority — independent of cruiseSpeed & throttle u
+    const q = (speed / 520) * (speed / 520);
+    const baseLift = gravity * Math.cos(gamma) * Math.min(1, q) * camberFalloff;
+    liftMag = baseLift + (cfg.liftSlope ?? 360) * clAoa * q;
+  } else {
+    const speedSpan = Math.max(1, cfg.maxSpeed - cfg.cruiseSpeed);
+    const excessSpeedFrac = clamp((speed - cfg.cruiseSpeed) / speedSpan, 0, 1);
+    const poweredAuth = Math.max(u, excessSpeedFrac);
+    const vRatio = speed / cruiseSpd;
+    const vSq = vRatio * vRatio;
+    const baseLiftFrac = poweredAuth + (1 - poweredAuth) * Math.min(0.98, vSq * (cfg.offThrottleBaseLift ?? 0.7)) * camberFalloff;
+    const baseLift = gravity * Math.cos(gamma) * baseLiftFrac;
+    const offAoALift = cfg.offThrottleAoALift ?? 0.56;
+    const dynLiftGain = (cfg.liftSlope ?? 360) * (offAoALift + (1.6 - offAoALift) * poweredAuth);
+    liftMag = baseLift + dynLiftGain * clAoa * vSq * (poweredAuth + (1 - poweredAuth) * Math.min(1, Math.pow(vRatio, 2.5)));
+  }
+
+  const afLift = -liftMag * uy;
+  const ayLift = liftMag * ux;
+
+  vf = Math.max(80, vf + (afEngine + afDrag + afLift) * dt);
+  vy = vy + (ayEngine + ayDrag + ayLift - gravity) * dt;
+
+  player.vx = dir * vf;
+  player.vy = vy;
+  player.speed = Math.hypot(vf, vy);
+  player.aoa = aoa;
+  player.liftRatio = clamp((ayLift + fallDragY) / Math.max(1, gravity), 0, 2);
+  player.stallVy = Math.max(0, -vy);
+  const effectivePitch = aeroPitch;
 
   player.x += player.vx * dt;
   player.y += player.vy * dt;
@@ -1901,14 +1930,18 @@ export function updateP47(state, player, input, dt) {
     player.turnTimer = dt;
     player.turnDuration = turnDur;
     player.turnStartDir = 1;
-    player.turnStartSpeed = Math.max(cfg.minGlideSpeed, player.speed);
+    player.turnStartSpeed = Math.max(180, player.speed);
+    player.turnHoldProgress = 0;
+    player.turnFromWindup = false;
     player.oppHoldTime = 0;
   } else if (player.x <= MIN_X + 180 && player.dir === -1) {
     player.x = MIN_X + 180;
     player.turnTimer = dt;
     player.turnDuration = turnDur;
     player.turnStartDir = -1;
-    player.turnStartSpeed = Math.max(cfg.minGlideSpeed, player.speed);
+    player.turnStartSpeed = Math.max(180, player.speed);
+    player.turnHoldProgress = 0;
+    player.turnFromWindup = false;
     player.oppHoldTime = 0;
   }
 
@@ -1921,7 +1954,7 @@ export function updateP47(state, player, input, dt) {
     const noseSafeForLanding = player.pitch >= -minNoseDownTol;
 
     if (onStrip && noseSafeForLanding) {
-      const evalRes = evaluateP47LandingSpeed(player.speed, player.maxHp, cfg);
+      const evalRes = evaluateP47LandingSpeed(impactVx, player.maxHp, cfg);
       if (evalRes.fatal) {
         player.y = 0;
         player.vy = 0;
@@ -1934,7 +1967,7 @@ export function updateP47(state, player, input, dt) {
           bounced: false,
           onStrip: true,
           zone: evalRes.zone,
-          speed: player.speed,
+          speed: impactVx,
           tick: state.tick
         });
         return "crash";
@@ -1949,7 +1982,7 @@ export function updateP47(state, player, input, dt) {
           bounced: false,
           onStrip: true,
           zone: evalRes.zone,
-          speed: player.speed,
+          speed: impactVx,
           tick: state.tick
         });
         if (player.hp <= 0) {
@@ -1964,8 +1997,11 @@ export function updateP47(state, player, input, dt) {
       player.pitch = 0;
       player.effectivePitch = 0;
       player.throttleOffTime = 0;
-      player.stallTime = 0;
-      player.flightStage = 1;
+      player.throttle = 0;
+      player.turnHoldProgress = 0;
+      player.turnFromWindup = false;
+      player.aoa = 0;
+      player.liftRatio = 0;
       player.oppHoldTime = 0;
       player.wavePhase = 0;
       player.speed = impactVx;
@@ -1980,11 +2016,12 @@ export function updateP47(state, player, input, dt) {
       if (player.hp > 0) {
         // Survives impact -> bounces back up a little into the air!
         player.y = 2;
-        player.stallTime = 0;
         player.throttleOffTime = 0;
-        player.flightStage = 2;
+        player.throttle = 0;
+        player.turnHoldProgress = 0;
+        player.turnFromWindup = false;
         player.stallVy = 0;
-        player.speed = Math.max(cfg.minGlideSpeed * Math.min(1, cfg.bounceSpeedRetention), impactVx * cfg.bounceSpeedRetention);
+        player.speed = Math.max(180 * Math.min(1, cfg.bounceSpeedRetention), impactVx * cfg.bounceSpeedRetention);
         const bounceVy = clamp(impactVy * cfg.bounceElasticity + cfg.bounceBaseVy, 24, 180);
         player.pitch = clamp(Math.atan2(bounceVy, Math.max(1, player.speed)), 0.12, 0.36);
         player.vx = player.dir * player.speed * Math.cos(player.pitch);
@@ -5394,47 +5431,45 @@ function flyP47ToBaseAndLand(state, bot, ai, inp, homeX, forwardDir) {
   }
 
   const distFromHome = (bot.x - homeX) * forwardDir;
-  if (distFromHome > P47_BOT_CONFIG.landingApproachDist) {
-    steerP47Heading(bot, inp, -forwardDir);
-    steerP47Altitude(bot, inp, 175, { minY: 95, yTol: 16 });
-    return;
-  }
-
   if (bot.dir !== -forwardDir) {
     steerP47Heading(bot, inp, -forwardDir);
-    steerP47Altitude(bot, inp, 140, { minY: 85, yTol: 14 });
+    steerP47Altitude(bot, inp, 150, { minY: 85, yTol: 14 });
     return;
   }
 
-  // Manage airspeed cleanly inside the Blue safe landing zone (never stall, never trigger accidental U-turn)
+  if (distFromHome > Math.max(P47_BOT_CONFIG.landingApproachDist, 1650)) {
+    steerP47Heading(bot, inp, -forwardDir);
+    steerP47Altitude(bot, inp, 165, { minY: 95, yTol: 16 });
+    return;
+  }
+
+  // Manage airspeed into the Blue safe landing zone using pitch flare drag (never opposite-key in air)
   const cfg = AIRCRAFT_CONFIG.p47;
   const safeMin = cfg.landingSafeMinSpeed ?? 330;
   const safeMax = cfg.landingSafeMaxSpeed ?? 430;
-  const idealSpeed = (safeMin + safeMax) * 0.5;
-  const overPad = bot.x >= stripMinX + 60 && bot.x <= stripMaxX - 60;
+  const touchdownX = forwardDir === 1 ? stripMaxX - 240 : stripMinX + 240;
+  const distToTouch = Math.max(0, (bot.x - touchdownX) * forwardDir);
+  const overApproachStrip = (bot.x - (forwardDir === 1 ? stripMaxX : stripMinX)) * forwardDir <= 120;
 
-  if (overPad && bot.y <= 55) {
-    if (bot.speed > safeMax - 15) {
-      inp[bot.dir === 1 ? "left" : "right"] = true;
-    } else if (bot.speed < safeMin + 15) {
+  if (distToTouch <= 360) {
+    if (bot.speed < safeMin + 15) {
       inp[bot.dir === 1 ? "right" : "left"] = true;
     }
-    if (bot.y <= 26) {
-      if (bot.pitch < 0.06) inp.up = true;
-    } else if (bot.vy > -45) {
-      inp.down = true;
-    } else if (bot.pitch < -0.18) {
+    if (overApproachStrip && (bot.speed > safeMax - 22 || bot.y <= 54 || bot.vy < -95 || bot.pitch < 0.04)) {
+      inp.up = true;
+    } else if (bot.y < 36 || bot.vy < -110) {
       inp.up = true;
     }
   } else {
-    if (bot.speed > idealSpeed + 20) {
-      inp[bot.dir === 1 ? "left" : "right"] = true;
-    } else if (bot.throttleOffTime > 0.55 || bot.speed < idealSpeed - 20) {
+    const glideY = clamp(62 + (distToTouch - 360) * 0.09, 62, 170);
+    if (bot.speed < safeMax + 10) {
       inp[bot.dir === 1 ? "right" : "left"] = true;
     }
-    const distToEntry = Math.max(0, (bot.x - entryX) * forwardDir);
-    const glideY = clamp(18 + distToEntry * 0.085, 18, 150);
-    steerP47Altitude(bot, inp, glideY, { minY: 16, yTol: 10 });
+    if (bot.y < glideY - 10 || bot.vy < -110) {
+      inp.up = true;
+    } else if (bot.y > glideY + 18 && bot.speed < safeMax + 60) {
+      inp.down = true;
+    }
   }
 }
 
@@ -5806,7 +5841,7 @@ function computeP47BotInput(state, bot) {
 
   const ai = ensureP47BotAi(bot);
   const cfg = AIRCRAFT_CONFIG.p47;
-  const liftoffSpeed = Math.max(cfg.takeoffSpeed, cfg.minGlideSpeed);
+  const liftoffSpeed = cfg.takeoffSpeed ?? 280;
   const forwardDir = bot.team === "allied" ? 1 : -1;
   const front = computeHeliFrontline(state, bot.team);
   const homeX = BASES[bot.team].stripCenterX;
@@ -5975,6 +6010,10 @@ export function createNetworkSnapshot(state, eventsOverride = null) {
       speed: r2(p.speed),
       pitch: r2(p.pitch),
       effectivePitch: r2(p.effectivePitch),
+      throttle: r2(p.throttle ?? 0),
+      turnHoldProgress: r2(p.turnHoldProgress ?? 0),
+      aoa: r2(p.aoa ?? 0),
+      liftRatio: r2(p.liftRatio ?? 1),
       hp: r2(p.hp),
       passengers: [...p.passengers],
       botAi: p.botAi ? { ...p.botAi } : null
@@ -6078,9 +6117,12 @@ export function reconcileClientState(localState, serverState, localPlayerId) {
       srvP.pitch = localP.pitch + (srvP.pitch - localP.pitch) * blend;
       srvP.effectivePitch = localP.effectivePitch + (srvP.effectivePitch - localP.effectivePitch) * blend;
       srvP.dir = localP.dir;
-      srvP.flightStage = localP.flightStage;
+      srvP.throttle = localP.throttle ?? srvP.throttle ?? 0;
+      srvP.turnHoldProgress = localP.turnHoldProgress ?? srvP.turnHoldProgress ?? 0;
+      srvP.turnFromWindup = Boolean(localP.turnFromWindup);
+      srvP.aoa = localP.aoa ?? srvP.aoa ?? 0;
+      srvP.liftRatio = localP.liftRatio ?? srvP.liftRatio ?? 1;
       srvP.throttleOffTime = localP.throttleOffTime;
-      srvP.stallTime = localP.stallTime;
       srvP.wavePhase = localP.wavePhase;
       srvP.oppHoldTime = localP.oppHoldTime;
       srvP.prevHInput = localP.prevHInput;
@@ -6157,10 +6199,13 @@ export function stepSimulation(state, inputsByPlayer = {}) {
         player.pitch = 0;
         player.effectivePitch = 0;
         player.throttleOffTime = 0;
-        player.stallTime = 0;
+        player.throttle = 0;
+        player.turnHoldProgress = 0;
+        player.turnFromWindup = false;
+        player.aoa = 0;
+        player.liftRatio = player.aircraftType === "heli" ? 1 : 0;
         player.airborneTime = 0;
         player.wavePhase = 0;
-        player.flightStage = 1;
         player.prevHInput = 0;
         player.oppHoldTime = 0;
         player.dir = player.team === "allied" ? 1 : -1;
