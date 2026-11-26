@@ -1005,7 +1005,8 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
     player.throttle = 0;
     player.landedAtBase = false;
   } else if (mode === "weapons") {
-    player.x = dir * -1200;
+    const centerBunker = state.bunkers.find((b) => b.id === (player.team === "allied" ? "bunker_2" : "bunker_3")) || state.bunkers[2];
+    player.x = centerBunker ? centerBunker.x - dir * 1200 : dir * -1200;
     player.y = 280;
     player.speed = cfg.cruiseSpeed;
     player.vx = dir * player.speed;
@@ -1025,7 +1026,6 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
         u.passiveDummy = true;
       }
     }
-    const centerBunker = state.bunkers.find((b) => b.id === "bunker_2") || state.bunkers[2];
     if (centerBunker) {
       centerBunker.owner = enemyTeam;
       centerBunker.hp = DEFENSE_CONFIG.bunker.maxHp;

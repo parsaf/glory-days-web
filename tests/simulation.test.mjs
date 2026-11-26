@@ -3572,20 +3572,22 @@ test("Aircraft balance: Helicopter is tankier and faster than before while Plane
   assert.ok(p47.x > heli.x, "Plane pulls decisively ahead of Helicopter");
 });
 
-test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage (2 kills Plane, 4 kills 350-HP Heli)", () => {
-  assert.equal(UNIT_CONFIG.aa_truck.samDamage, AIRCRAFT_ORDNANCE_DAMAGE);
+test("AA Truck SAM (55 dmg), Base AA, full-speed Heli Missile, and P-47 Dive Bomb (100 air dmg) deal expected air damage", () => {
+  assert.equal(UNIT_CONFIG.aa_truck.samDamage, 55);
   assert.equal(DEFENSE_CONFIG.baseAa.samDamage, AIRCRAFT_ORDNANCE_DAMAGE);
   assert.equal(AIRCRAFT_CONFIG.heli.missileAirDamage, AIRCRAFT_ORDNANCE_DAMAGE);
   assert.equal(AIRCRAFT_CONFIG.p47.bombAirDamage, AIRCRAFT_ORDNANCE_DAMAGE);
+  const p47SamHitsToKill = Math.ceil(AIRCRAFT_CONFIG.p47.maxHp / UNIT_CONFIG.aa_truck.samDamage);
+  const heliSamHitsToKill = Math.ceil(AIRCRAFT_CONFIG.heli.maxHp / UNIT_CONFIG.aa_truck.samDamage);
   const heliHitsToKill = Math.ceil(AIRCRAFT_CONFIG.heli.maxHp / AIRCRAFT_ORDNANCE_DAMAGE);
 
-  // 1. 2 direct SAM hits kill P-47 (1 leaves alive at 100 HP)
+  // 1. Direct AA Truck SAM hits deal 55 dmg each (200-HP P-47 survives 3 hits and dies on 4th)
   const samPlaneState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const targetP47 = addPlayer(samPlaneState, "p1", "allied", "p47");
   const aaPlane = spawnGroundUnit(samPlaneState, "enemy", "2", 350);
   aaPlane.holdPosition = true;
 
-  for (let hitNum = 1; hitNum <= 2; hitNum++) {
+  for (let hitNum = 1; hitNum <= p47SamHitsToKill; hitNum++) {
     targetP47.x = 0;
     targetP47.y = 240;
     targetP47.speed = AIRCRAFT_CONFIG.p47.cruiseSpeed;
@@ -3598,22 +3600,22 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
       stepSimulation(samPlaneState, { p1: { right: true } });
       if (targetP47.hp < hpBefore || !targetP47.alive) break;
     }
-    if (hitNum === 1) {
-      assert.equal(targetP47.alive, true, "1 direct SAM hit leaves P-47 alive");
-      assert.equal(targetP47.hp, 100, "1 direct SAM hit deals 100 damage to P-47");
+    if (hitNum < p47SamHitsToKill) {
+      assert.equal(targetP47.alive, true, `P-47 survives ${hitNum} direct AA Truck SAM hit(s)`);
+      assert.equal(targetP47.hp, AIRCRAFT_CONFIG.p47.maxHp - hitNum * UNIT_CONFIG.aa_truck.samDamage, `AA Truck SAM hit #${hitNum} deals 55 damage to P-47`);
     } else {
-      assert.equal(targetP47.alive, false, "2 direct SAM hits kill P-47");
+      assert.equal(targetP47.alive, false, `${p47SamHitsToKill} direct AA Truck SAM hits kill P-47`);
       assert.equal(targetP47.hp, 0);
     }
   }
 
-  // 2. Direct SAM hits kill Helicopter (100 damage each; 350 HP survives 3 hits and dies on 4th)
+  // 2. Direct AA Truck SAM hits kill Helicopter (55 damage each; 350 HP survives 6 hits and dies on 7th)
   const samHeliState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const targetHeli = addPlayer(samHeliState, "h1", "allied", "heli");
   const aaHeli = spawnGroundUnit(samHeliState, "enemy", "2", 180);
   aaHeli.holdPosition = true;
 
-  for (let hitNum = 1; hitNum <= heliHitsToKill; hitNum++) {
+  for (let hitNum = 1; hitNum <= heliSamHitsToKill; hitNum++) {
     targetHeli.x = 0;
     targetHeli.y = 220;
     targetHeli.vx = 0;
@@ -3628,11 +3630,11 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
       stepSimulation(samHeliState, { h1: {} });
       if (targetHeli.hp < hpBefore || !targetHeli.alive) break;
     }
-    if (hitNum < heliHitsToKill) {
-      assert.equal(targetHeli.alive, true, `Heli survives ${hitNum} direct SAM hit(s)`);
-      assert.equal(targetHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - hitNum * AIRCRAFT_ORDNANCE_DAMAGE);
+    if (hitNum < heliSamHitsToKill) {
+      assert.equal(targetHeli.alive, true, `Heli survives ${hitNum} direct AA Truck SAM hit(s)`);
+      assert.equal(targetHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - hitNum * UNIT_CONFIG.aa_truck.samDamage);
     } else {
-      assert.equal(targetHeli.alive, false, `${heliHitsToKill} direct SAM hits kill Helicopter`);
+      assert.equal(targetHeli.alive, false, `${heliSamHitsToKill} direct AA Truck SAM hits kill Helicopter`);
       assert.equal(targetHeli.hp, 0);
     }
   }
@@ -3923,11 +3925,11 @@ test("Aircraft primary cannon projectiles travel visual range before disappearin
   assert.ok(hLastDist < AIRCRAFT_CONFIG.heli.primaryRange);
 });
 
-test("Shorter primary burst kills a plane only on 100% rapid-unload hits; missing a few leaves HP remaining", () => {
+test("Shorter primary burst applies updated P-47 (22 dmg) and Heli (14 dmg) burst damage", () => {
   assert.ok(BURST_MAX_TICKS < 90, "Burst duration is shorter than original 90 ticks");
   assert.equal(BURST_MAX_TICKS, 80);
   assert.equal(BURST_MAX_TICKS / BURST_FIRE_INTERVAL, 16);
-  assert.equal(AIRCRAFT_CONFIG.p47.primaryDamage, 13);
+  assert.equal(AIRCRAFT_CONFIG.p47.primaryDamage, 22);
   assert.equal(AIRCRAFT_CONFIG.heli.primaryDamage, 14);
 
   const runBurstUnload = (shooterType, targetType, fireTicks) => {
@@ -3957,7 +3959,7 @@ test("Shorter primary burst kills a plane only on 100% rapid-unload hits; missin
     return target;
   };
 
-  // Full 16/16 rapid-fire unload from P-47 or Heli kills enemy Plane (200 HP)
+  // Full 16/16 rapid-fire unload from P-47 (352 dmg) or Heli (224 dmg) kills enemy Plane (200 HP)
   const killedByPlane = runBurstUnload("p47", "p47", BURST_MAX_TICKS);
   assert.equal(killedByPlane.alive, false, "Full rapid-fire P-47 burst hitting every shot kills enemy Plane");
   assert.equal(killedByPlane.hp, 0);
@@ -3966,31 +3968,39 @@ test("Shorter primary burst kills a plane only on 100% rapid-unload hits; missin
   assert.equal(killedByHeli.alive, false, "Full rapid-fire Heli burst hitting every shot kills enemy Plane");
   assert.equal(killedByHeli.hp, 0);
 
-  // Missing 1 shot (15/16 hit) leaves Plane alive with 5 HP
-  const missedOne = runBurstUnload("p47", "p47", BURST_MAX_TICKS - BURST_FIRE_INTERVAL);
-  assert.equal(missedOne.alive, true, "Missing 1 bullet out of the rapid burst leaves enemy Plane alive");
-  assert.equal(missedOne.hp, 5);
+  // Heli missing 2 shots (14/16 hit = 196 dmg) leaves enemy Plane alive with 4 HP
+  const heliMissedTwo = runBurstUnload("heli", "p47", BURST_MAX_TICKS - 2 * BURST_FIRE_INTERVAL);
+  assert.equal(heliMissedTwo.alive, true, "Heli missing 2 bullets out of the rapid burst leaves enemy Plane alive");
+  assert.equal(heliMissedTwo.hp, 4);
 
-  // Missing 3 shots (13/16 hit) leaves Plane alive with 31 HP
-  const missedThree = runBurstUnload("p47", "p47", BURST_MAX_TICKS - 3 * BURST_FIRE_INTERVAL);
-  assert.equal(missedThree.alive, true, "Missing 3 bullets leaves enemy Plane alive with 31 HP");
-  assert.equal(missedThree.hp, 31);
+  // P-47 landing 9/16 shots (198 dmg) leaves enemy Plane alive with 2 HP
+  const p47Partial = runBurstUnload("p47", "p47", BURST_MAX_TICKS - 7 * BURST_FIRE_INTERVAL);
+  assert.equal(p47Partial.alive, true, "9 P-47 bullets leave enemy Plane alive with 2 HP");
+  assert.equal(p47Partial.hp, 2);
 
-  // Full 16/16 rapid-fire unload leaves tankier Helicopter alive after one burst
-  const survivingHeli = runBurstUnload("p47", "heli", BURST_MAX_TICKS);
-  assert.equal(survivingHeli.alive, true, "Tankier Helicopter survives a single full rapid-fire burst");
-  assert.equal(survivingHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - 16 * AIRCRAFT_CONFIG.p47.primaryDamage);
+  // Full 16/16 P-47 unload (352 dmg) kills 350-HP Helicopter, while missing 1 shot (330 dmg) leaves 20 HP
+  const killedHeliByPlane = runBurstUnload("p47", "heli", BURST_MAX_TICKS);
+  assert.equal(killedHeliByPlane.alive, false, "Full rapid-fire P-47 burst kills 350-HP Helicopter");
+  assert.equal(killedHeliByPlane.hp, 0);
+
+  const survivingHeli = runBurstUnload("p47", "heli", BURST_MAX_TICKS - BURST_FIRE_INTERVAL);
+  assert.equal(survivingHeli.alive, true, "Missing 1 bullet from P-47 burst leaves 350-HP Helicopter alive");
+  assert.equal(survivingHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - 15 * AIRCRAFT_CONFIG.p47.primaryDamage);
 });
 
 test("P-47 Flight Lab weapons & hull tuning (updateP47Config), schema completeness, and weapons scenario work cleanly", () => {
   try {
-    // 1. Verify every P47_TUNING_SCHEMA key exists as a finite number in DEFAULT_P47_CONFIG
+    // 1. Verify every P47_TUNING_SCHEMA key exists with matching type in DEFAULT_P47_CONFIG
     const keys = [];
     for (const group of P47_TUNING_SCHEMA) {
       for (const item of group.items) {
         keys.push(item.key);
-        assert.equal(typeof DEFAULT_P47_CONFIG[item.key], "number", `DEFAULT_P47_CONFIG.${item.key} is numeric`);
-        assert.ok(Number.isFinite(DEFAULT_P47_CONFIG[item.key]), `DEFAULT_P47_CONFIG.${item.key} is finite`);
+        if (item.kind === "checkbox") {
+          assert.equal(typeof DEFAULT_P47_CONFIG[item.key], "boolean", `DEFAULT_P47_CONFIG.${item.key} is boolean`);
+        } else {
+          assert.equal(typeof DEFAULT_P47_CONFIG[item.key], "number", `DEFAULT_P47_CONFIG.${item.key} is numeric`);
+          assert.ok(Number.isFinite(DEFAULT_P47_CONFIG[item.key]), `DEFAULT_P47_CONFIG.${item.key} is finite`);
+        }
       }
     }
     for (const reqKey of ["maxHp", "primarySpeed", "primaryRange", "primaryDamage", "maxSecondary", "secondaryCooldownTicks", "bombDamage", "bombAirDamage"]) {
