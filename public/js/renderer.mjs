@@ -36,16 +36,19 @@ const LANDSCAPE_ASSET_NAMES = [
   "prop_barbed_wire"
 ];
 
-// Intentionally sparse roadside desert fortification accents across the 12,000m front
+// Intentionally sparse roadside desert fortification accents across the 19,166m front
 const DESERT_PROPS = [
-  { key: "prop_tank_traps", x: -4780, y: 5, height: 46, flipX: false },
-  { key: "prop_barbed_wire", x: -3430, y: 6, height: 36, flipX: false },
-  { key: "prop_tank_traps", x: -1985, y: 5, height: 46, flipX: true },
-  { key: "prop_barbed_wire", x: -940, y: 6, height: 36, flipX: false },
-  { key: "prop_tank_traps", x: 185, y: 5, height: 46, flipX: false },
-  { key: "prop_tank_traps", x: 1985, y: 5, height: 46, flipX: false },
-  { key: "prop_barbed_wire", x: 3430, y: 6, height: 36, flipX: true },
-  { key: "prop_tank_traps", x: 4780, y: 5, height: 46, flipX: true }
+  { key: "prop_tank_traps", x: -6953, y: 5, height: 46, flipX: false },
+  { key: "prop_barbed_wire", x: -6150, y: 6, height: 36, flipX: false },
+  { key: "prop_tank_traps", x: -3900, y: 5, height: 46, flipX: true },
+  { key: "prop_barbed_wire", x: -2075, y: 6, height: 36, flipX: false },
+  { key: "prop_tank_traps", x: -800, y: 5, height: 46, flipX: false },
+  { key: "prop_barbed_wire", x: 260, y: 6, height: 36, flipX: true },
+  { key: "prop_tank_traps", x: 1000, y: 5, height: 46, flipX: false },
+  { key: "prop_barbed_wire", x: 2075, y: 6, height: 36, flipX: false },
+  { key: "prop_tank_traps", x: 3900, y: 5, height: 46, flipX: true },
+  { key: "prop_barbed_wire", x: 6150, y: 6, height: 36, flipX: true },
+  { key: "prop_tank_traps", x: 6953, y: 5, height: 46, flipX: true }
 ];
 
 export class SpriteBattlefieldRenderer {

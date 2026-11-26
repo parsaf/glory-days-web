@@ -16,6 +16,7 @@ import {
   BASE_INCOME_PER_SEC,
   BASES,
   BUNKER_INCOME_PER_SEC,
+  BUNKER_X_POSITIONS,
   BURST_FIRE_INTERVAL,
   BURST_MAX_TICKS,
   BURST_RECHARGE_DELAY,
@@ -37,6 +38,8 @@ import {
   HELI_MISSILE_DROP_TICKS,
   HELI_MISSILE_UNBOOSTED_DAMAGE_MULT,
   HELI_TUNING_SCHEMA,
+  MAX_X,
+  MIN_X,
   MISSILE_FUEL_DISTANCE,
   P47_TUNING_SCHEMA,
   RENDER_HEIGHTS,
@@ -44,7 +47,9 @@ import {
   SPECIAL_WEAPON_CIV_GOAL_BASE,
   SPECIAL_WEAPON_CIV_GOAL_MULTI_HELI,
   STRATEGIC_CONFIG,
-  UNIT_CONFIG
+  UNIT_CONFIG,
+  VILLAGE_X_POSITIONS,
+  WORLD_WIDTH
 } from "../shared/constants.mjs";
 import {
   addPlayer,
@@ -289,7 +294,7 @@ test("Base landing auto-repairs/reloads without modal and manual Q->0 swaps airc
 test("Helicopter E-key drops paratroopers that transition through chute collapse to capture bunkers", () => {
   const state = createInitialState({ includePracticeTargets: false });
   const player = addPlayer(state, "p1", "allied", "heli");
-  player.x = -1800; // directly above neutral bunker 1
+  player.x = state.bunkers[1].x; // directly above neutral bunker 1
   player.y = 80;
 
   assert.equal(handlePlayerUtility(state, "p1"), true);
@@ -786,7 +791,7 @@ test("Phase 2: Shared Team War Funds income, bunker neutralization, HQ victory &
   // 2. Enemy bunker neutralization (owner -> neutral when HP reaches 0)
   state.bunkers[2].owner = "enemy";
   state.bunkers[2].hp = 120;
-  p1.x = -300;
+  p1.x = state.bunkers[2].x - 300;
   p1.y = 35;
   p1.dir = 1;
   p1.pitch = 0;
@@ -884,7 +889,7 @@ test("Phase 2: [2] AA Flak/SAM Truck fires unguided predictive SAMs while Bases 
   noAaState.bunkers[2].owner = "enemy";
   noAaState.bunkers[2].hp = 1000;
   const lowPlane = addPlayer(noAaState, "p2", "allied", "heli");
-  lowPlane.x = 120; // well within bunker AA envelope previously
+  lowPlane.x = noAaState.bunkers[2].x + 120; // well within bunker AA envelope previously
   lowPlane.y = 140;
   for (let t = 0; t < 60; t++) {
     lowPlane.y = 140;
@@ -945,7 +950,7 @@ test("Phase 2: [3] MBT, [4] Howitzer rear-hit 1.75x & standoff, [6] Supply Truck
   // Captured bunker fires defensive ground shots at approaching enemy infantry
   state.bunkers[2].owner = "allied";
   state.bunkers[2].hp = 1000;
-  const intruderInf = spawnGroundUnit(state, "enemy", "1", 250);
+  const intruderInf = spawnGroundUnit(state, "enemy", "1", state.bunkers[2].x + 250);
   for (let t = 0; t < 120; t++) stepSimulation(state, { p1: {} });
   assert.ok(intruderInf.hp < 40, "Captured bunker shoots approaching enemy ground units");
 });
@@ -999,8 +1004,8 @@ test("Phase 2: Civilian distress, Helicopter & [5] Ambulance rescue payout ($40N
   const amb = handlePlayerRequisition(ambState, "p1", "5");
   assert.ok(amb);
   assert.equal(amb.kind, "ambulance");
-  amb.x = -4200;
-  spawnCivilian(ambState, -3800);
+  amb.x = BASES.allied.hqX + 1200;
+  spawnCivilian(ambState, BASES.allied.hqX + 1600);
   const fundsAfterBuy = ambState.teamFunds.allied;
 
   let rescuedByAmb = false;
@@ -1401,12 +1406,11 @@ test("Auto troop production deploys infantry/AA/tanks, spaces gate exits, pauses
     state.autoProdState.allied.pauseTicks === AUTO_PRODUCTION_COLUMN_PAUSE_TICKS,
     "Column pause starts right after 5 auto units"
   );
-  const countAtBreakStart = state.units.filter((u) => u.autoPurchased).length;
   for (let t = 0; t < AUTO_PRODUCTION_COLUMN_PAUSE_TICKS - 5; t++) {
     stepSimulation(state, { p1: {} });
     assert.equal(
-      state.units.filter((u) => u.autoPurchased).length,
-      countAtBreakStart,
+      state.events.some((e) => e.type === "unit_requisitioned" && e.auto && e.team === "allied"),
+      false,
       `Tick ${t}: no auto spawn during 5-unit column break even with abundant funds`
     );
   }
@@ -1560,24 +1564,25 @@ test("All ground troops except ambulances progress strictly forward toward enemy
 test("Ambulances pass obstacles without AI targeting, take friendly/enemy fire and crossfire, and incur civilian penalty when destroyed", () => {
   // 1. Obstacle-free movement & non-targeting by enemy tanks, bunkers, infantry, and AI bots
   const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const bx = state.bunkers[2].x;
   state.bunkers[2].owner = "enemy";
   state.bunkers[2].hp = 1000;
-  spawnGroundUnit(state, "enemy", "3", -120);
-  spawnGroundUnit(state, "enemy", "1", -60);
-  const amb = spawnGroundUnit(state, "allied", "5", -240);
-  spawnCivilian(state, 350);
+  spawnGroundUnit(state, "enemy", "3", bx - 120);
+  spawnGroundUnit(state, "enemy", "1", bx - 60);
+  const amb = spawnGroundUnit(state, "allied", "5", bx - 240);
+  spawnCivilian(state, bx + 350);
 
   let maxAmbX = amb.x;
   for (let t = 0; t < 300; t++) {
     stepSimulation(state, {});
     maxAmbX = Math.max(maxAmbX, amb.x);
   }
-  assert.ok(maxAmbX > 100, "Ambulance drives right past enemy tank, enemy infantry, and enemy bunker without stopping");
+  assert.ok(maxAmbX > bx + 100, "Ambulance drives right past enemy tank, enemy infantry, and enemy bunker without stopping");
   assert.equal(amb.hp, amb.maxHp, "Enemy tanks, infantry, and bunkers do not deliberately target or damage lone ambulance");
 
   // AI bot aircraft does not deliberately target or fire at lone enemy ambulance
   const botHeli = addPlayer(state, "bot1", "enemy", "heli", { isBot: true });
-  botHeli.x = 150;
+  botHeli.x = bx + 150;
   botHeli.y = 125;
   botHeli.dir = -1;
   const botState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -1729,10 +1734,10 @@ test("Damaged ground units move slower, fire slower, and damaged AA fires only s
 
   // Fire rate comparison against enemy bunkers
   const fireState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
-  fireState.bunkers[1].owner = "enemy"; // x = -1800
+  fireState.bunkers[1].owner = "enemy";
   fireState.bunkers[1].hp = 5000;
-  const hTank = spawnGroundUnit(fireState, "allied", "3", -2050);
-  const dTank = spawnGroundUnit(fireState, "allied", "3", -2050);
+  const hTank = spawnGroundUnit(fireState, "allied", "3", fireState.bunkers[1].x - 250);
+  const dTank = spawnGroundUnit(fireState, "allied", "3", fireState.bunkers[1].x - 250);
   dTank.hp = Math.round(dTank.maxHp * 0.25);
   stepSimulation(fireState, {});
   assert.ok(dTank.fireCooldown > hTank.fireCooldown, "Damaged MBT has longer fire cooldown (slower rate of fire)");
@@ -2159,10 +2164,10 @@ test("Friendly aircraft damage their own ground units, paratroopers, and bunkers
   assert.ok(alliedPara.hp < 40, "Friendly aircraft gunfire damages own paratrooper");
 
   // Friendly P-47 dumb bomb damages own allied bunker
-  state.bunkers[1].owner = "allied"; // x = -1800
+  state.bunkers[1].owner = "allied";
   state.bunkers[1].hp = 1000;
   const bomber = addPlayer(state, "p2", "allied", "p47");
-  bomber.x = -1940;
+  bomber.x = state.bunkers[1].x - 140;
   bomber.y = 140;
   bomber.dir = 1;
   bomber.speed = 230;
@@ -2185,15 +2190,16 @@ test("Friendly aircraft damage their own ground units, paratroopers, and bunkers
 
   // 2. Ground-to-ground friendly fire still passes safely through friendly combat units & bunkers
   const gState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
-  gState.bunkers[2].owner = "allied"; // x = 0
+  const gBx = gState.bunkers[2].x;
+  gState.bunkers[2].owner = "allied";
   gState.bunkers[2].hp = 1000;
-  spawnGroundUnit(gState, "allied", "3", -250);
-  const alliedInfScreen = spawnGroundUnit(gState, "allied", "1", -120);
-  const enemyTarget = spawnGroundUnit(gState, "enemy", "6", 120); // unarmed supply truck doesn't fire back at bunker
+  spawnGroundUnit(gState, "allied", "3", gBx - 250);
+  const alliedInfScreen = spawnGroundUnit(gState, "allied", "1", gBx - 120);
+  const enemyTarget = spawnGroundUnit(gState, "enemy", "6", gBx + 120); // unarmed supply truck doesn't fire back at bunker
   const enemyStart = enemyTarget.hp;
 
   for (let t = 0; t < 60; t++) {
-    alliedInfScreen.x = -120; // keep between allied shooter and enemy target
+    alliedInfScreen.x = gBx - 120; // keep between allied shooter and enemy target
     stepSimulation(gState, {});
   }
   assert.equal(alliedInfScreen.hp, alliedInfScreen.maxHp, "Friendly tank shells pass through friendly infantry without friendly fire");
@@ -2206,7 +2212,7 @@ test("Ambulances deploy from Main Base HQ and return civilians strictly to Main 
   addPlayer(state, "p1", "allied", "heli");
   state.teamFunds.allied = 500;
 
-  // Give allied team ownership of ALL 5 bunkers
+  // Give allied team ownership of ALL bunkers
   for (const b of state.bunkers) {
     b.owner = "allied";
     b.hp = 1000;
@@ -2217,15 +2223,15 @@ test("Ambulances deploy from Main Base HQ and return civilians strictly to Main 
   assert.ok(amb);
   assert.equal(amb.x, BASES.allied.hqX + 120, "Ambulance deploys strictly from allied Main Base HQ");
 
-  // Place ambulance near bunker 1 (-1800) with a civilian just east of bunker 2 (0)
-  amb.x = -1400;
-  spawnCivilian(state, -1000);
+  // Place ambulance east of bunker 1 with a civilian further east
+  amb.x = state.bunkers[1].x + 400;
+  spawnCivilian(state, state.bunkers[1].x + 800);
 
   let passedBunker1 = false;
   let passedBunker0 = false;
   let rescuedAtHq = false;
 
-  for (let t = 0; t < 3800; t++) {
+  for (let t = 0; t < 6000; t++) {
     stepSimulation(state, { p1: {} });
     if (amb.passengers.length > 0) {
       if (amb.x <= state.bunkers[1].x) {
@@ -2467,19 +2473,20 @@ test("Special weapon accuracy bonus unlocks on 100% single-raid enemy ground hit
   // Negative case B: hitting an enemy bunker (not a ground unit) fails the 100% raid check
   const missState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const mHeli = addPlayer(missState, "p1", "allied", "heli");
-  missState.bunkers[2].owner = "enemy";
-  missState.bunkers[2].hp = 5000;
+  const missBunker = missState.bunkers[2];
+  missBunker.owner = "enemy";
+  missBunker.hp = 5000;
   // First shot hits enemy bunker instead of enemy ground unit
-  mHeli.x = -120; mHeli.y = 20; mHeli.dir = 1; mHeli.vx = 0; mHeli.pitch = 0;
+  mHeli.x = missBunker.x - 120; mHeli.y = 20; mHeli.dir = 1; mHeli.vx = 0; mHeli.pitch = 0;
   stepSimulation(missState, { p1: { fireSecondary: true } });
   for (let t = 0; t < 25; t++) { mHeli.y = 20; stepSimulation(missState, { p1: {} }); }
   for (let shot = 1; shot < AIRCRAFT_CONFIG.heli.maxSecondary; shot++) {
-    const et = spawnGroundUnit(missState, "enemy", "3", 400);
+    const et = spawnGroundUnit(missState, "enemy", "3", missBunker.x + 400);
     et.hp = 160;
     et.fireCooldown = 60;
-    mHeli.x = 320; mHeli.y = 16; mHeli.dir = 1; mHeli.vx = 0; mHeli.secondaryCooldown = 0;
+    mHeli.x = missBunker.x + 320; mHeli.y = 16; mHeli.dir = 1; mHeli.vx = 0; mHeli.secondaryCooldown = 0;
     stepSimulation(missState, { p1: { fireSecondary: true } });
-    for (let t = 0; t < 20; t++) { mHeli.y = 16; et.x = 400; stepSimulation(missState, { p1: {} }); }
+    for (let t = 0; t < 20; t++) { mHeli.y = 16; et.x = missBunker.x + 400; stepSimulation(missState, { p1: {} }); }
   }
   assert.equal(missState.specialWeapons.allied.accuracyEarned, false, "Hitting bunker instead of ground unit fails 100% accuracy raid");
 });
@@ -2612,22 +2619,23 @@ test("Ground Troops Lab tunable rules, compact arena bounds, and dummy flags con
 
 test("Heli Bot AI: aggressive frontline gunship strafes MBT/bunker, ignores deep bunker, and captures neutralized bunker", () => {
   const state = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
-  const heli = addPlayer(state, "bot_allied_1", "allied", "heli", { isBot: true });
-  heli.x = -900;
-  heli.y = 110;
-  heli.landedAtBase = false;
-
-  const frontMbt = spawnGroundUnit(state, "enemy", "mbt", -200);
-  const frontBunker = state.bunkers[2]; // x = 0
+  const frontBunker = state.bunkers[2];
   frontBunker.owner = "enemy";
   frontBunker.passiveDummy = true;
-  const deepBunker = state.bunkers[4]; // x = 3600
+  const deepBunker = state.bunkers[5];
   deepBunker.owner = "enemy";
   deepBunker.passiveDummy = true;
 
+  const heli = addPlayer(state, "bot_allied_1", "allied", "heli", { isBot: true });
+  heli.x = frontBunker.x - 900;
+  heli.y = 110;
+  heli.landedAtBase = false;
+
+  const frontMbt = spawnGroundUnit(state, "enemy", "mbt", frontBunker.x - 200);
+
   let mbtDestroyed = false;
   let bunkerCaptured = false;
-  for (let t = 0; t < 750; t++) {
+  for (let t = 0; t < 1300; t++) {
     stepSimulation(state, {});
     if (frontMbt.hp <= 0) mbtDestroyed = true;
     if (frontBunker.owner === "allied") bunkerCaptured = true;
@@ -2636,7 +2644,7 @@ test("Heli Bot AI: aggressive frontline gunship strafes MBT/bunker, ignores deep
 
   assert.equal(mbtDestroyed, true, "Heli bot aligns pitch and destroys frontline MBT via gunship strafing");
   assert.equal(bunkerCaptured, true, "Heli bot breaks frontline bunker and drops paratrooper to capture it");
-  assert.equal(deepBunker.hp, deepBunker.maxHp, "Deep rear bunker (x=3600) stays untouched while frontline targets exist");
+  assert.equal(deepBunker.hp, deepBunker.maxHp, "Deep rear bunker stays untouched while frontline targets exist");
 });
 
 test("Heli Bot AI: shifts to air combat within visual range, respects frontline leash, and only chases <=20% HP targets nearby", () => {
@@ -3051,7 +3059,7 @@ test("Home bases are immune to aircraft weapons/bombs, ignored by bot aircraft, 
 
   let primaryShots = 0;
   let missileShots = 0;
-  for (let t = 0; t < 25; t++) {
+  for (let t = 0; t < 45; t++) {
     stepSimulation(airState, { enemy_h: {} });
     for (const ev of airState.events) {
       if (ev.type === "primary_fired" && ev.playerId === aHeli.id) primaryShots += 1;
@@ -3064,23 +3072,24 @@ test("Home bases are immune to aircraft weapons/bombs, ignored by bot aircraft, 
 
 test("P-47 Bot AI: dive-strafes and bombs frontline MBT/bunker, ignores deep bunker and enemy HQ, and holds bombs near civilians", () => {
   const state = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
+  const frontBunker = state.bunkers[2];
+  frontBunker.owner = "enemy";
+  frontBunker.passiveDummy = true;
+  const deepBunker = state.bunkers[5];
+  deepBunker.owner = "enemy";
+  deepBunker.passiveDummy = true;
+
   const p47 = addPlayer(state, "bot_allied_2", "allied", "p47", { isBot: true });
-  p47.x = -1200;
+  p47.x = frontBunker.x - 1200;
   p47.y = 245;
   p47.vx = 380;
   p47.speed = 380;
   p47.dir = 1;
   p47.landedAtBase = false;
 
-  const frontMbt = spawnGroundUnit(state, "enemy", "mbt", 0);
+  const frontMbt = spawnGroundUnit(state, "enemy", "mbt", frontBunker.x);
   frontMbt.holdPosition = true;
   frontMbt.passiveDummy = true;
-  const frontBunker = state.bunkers[2]; // x = 0
-  frontBunker.owner = "enemy";
-  frontBunker.passiveDummy = true;
-  const deepBunker = state.bunkers[4]; // x = 3600
-  deepBunker.owner = "enemy";
-  deepBunker.passiveDummy = true;
   const startHqHp = state.hqs.enemy.hp;
 
   let shots = 0;
@@ -3096,7 +3105,7 @@ test("P-47 Bot AI: dive-strafes and bombs frontline MBT/bunker, ignores deep bun
   assert.ok(shots > 0, `Expected P-47 dive-strafe primary bursts (shots=${shots})`);
   assert.ok(bombs > 0, `Expected P-47 ballistic dumb bomb releases (bombs=${bombs})`);
   assert.ok(frontMbt.hp < frontMbt.maxHp || frontBunker.hp < frontBunker.maxHp, "Frontline MBT/bunker took real damage from P-47 pass");
-  assert.equal(deepBunker.hp, deepBunker.maxHp, "Deep rear bunker (x=3600) stays untouched while frontline exists");
+  assert.equal(deepBunker.hp, deepBunker.maxHp, "Deep rear bunker stays untouched while frontline exists");
   assert.equal(state.hqs.enemy.hp, startHqHp, "Enemy HQ stays untouched");
 
   // Civilian standing directly at predicted bomb impact point -> bot holds fire
@@ -3198,7 +3207,7 @@ test("P-47 Bot AI: strategic RTB executes safe airstrip landing, waits for bomb 
   // 1. Out of bombs with safe airspace -> flies home, lands safely without hard landing, reloads all 12 bombs, takes off
   const s1 = createInitialState({ includePracticeTargets: false, includeCivilians: false, botsEnabled: true });
   const p = addPlayer(s1, "bot_allied_2", "allied", "p47", { isBot: true });
-  p.x = -2600;
+  p.x = BASES.allied.stripCenterX + 3540;
   p.y = 240;
   p.vx = -380;
   p.speed = 380;
@@ -3537,7 +3546,7 @@ test("Chopper Flight Lab tuned weapons, boarding/rescue envelopes, paratroopers,
 
 test("Aircraft balance: Helicopter is tankier and faster than before while Plane maintains clear speed superiority", () => {
   assert.ok(AIRCRAFT_CONFIG.heli.maxHp > AIRCRAFT_CONFIG.p47.maxHp, "Helicopter has more HP than Plane");
-  assert.equal(AIRCRAFT_CONFIG.heli.maxHp, 300);
+  assert.equal(AIRCRAFT_CONFIG.heli.maxHp, 350);
   assert.equal(AIRCRAFT_CONFIG.p47.maxHp, 200);
 
   assert.ok(AIRCRAFT_CONFIG.heli.maxSpeedX > 280, "Helicopter is faster than original 280 px/s");
@@ -3558,16 +3567,17 @@ test("Aircraft balance: Helicopter is tankier and faster than before while Plane
     stepSimulation(state, { h1: { right: true, up: true }, p1: { right: true } });
     if (heli.y > 260) heli.vy = 0;
   }
-  assert.ok(heli.vx > 370, "Helicopter accelerates near its faster maxSpeedX");
+  assert.ok(heli.vx > AIRCRAFT_CONFIG.heli.maxSpeedX - 10, "Helicopter accelerates near its faster maxSpeedX");
   assert.ok(p47.vx > heli.vx * 1.8, "Plane maintains strong relative speed superiority over faster Helicopter");
   assert.ok(p47.x > heli.x, "Plane pulls decisively ahead of Helicopter");
 });
 
-test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage (2 kills Plane, 3 kills Heli)", () => {
+test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage (2 kills Plane, 4 kills 350-HP Heli)", () => {
   assert.equal(UNIT_CONFIG.aa_truck.samDamage, AIRCRAFT_ORDNANCE_DAMAGE);
   assert.equal(DEFENSE_CONFIG.baseAa.samDamage, AIRCRAFT_ORDNANCE_DAMAGE);
   assert.equal(AIRCRAFT_CONFIG.heli.missileAirDamage, AIRCRAFT_ORDNANCE_DAMAGE);
   assert.equal(AIRCRAFT_CONFIG.p47.bombAirDamage, AIRCRAFT_ORDNANCE_DAMAGE);
+  const heliHitsToKill = Math.ceil(AIRCRAFT_CONFIG.heli.maxHp / AIRCRAFT_ORDNANCE_DAMAGE);
 
   // 1. 2 direct SAM hits kill P-47 (1 leaves alive at 100 HP)
   const samPlaneState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -3597,13 +3607,13 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
     }
   }
 
-  // 2. 3 direct SAM hits kill Helicopter (2 leave alive at 100 HP)
+  // 2. Direct SAM hits kill Helicopter (100 damage each; 350 HP survives 3 hits and dies on 4th)
   const samHeliState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const targetHeli = addPlayer(samHeliState, "h1", "allied", "heli");
   const aaHeli = spawnGroundUnit(samHeliState, "enemy", "2", 180);
   aaHeli.holdPosition = true;
 
-  for (let hitNum = 1; hitNum <= 3; hitNum++) {
+  for (let hitNum = 1; hitNum <= heliHitsToKill; hitNum++) {
     targetHeli.x = 0;
     targetHeli.y = 220;
     targetHeli.vx = 0;
@@ -3618,20 +3628,20 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
       stepSimulation(samHeliState, { h1: {} });
       if (targetHeli.hp < hpBefore || !targetHeli.alive) break;
     }
-    if (hitNum < 3) {
+    if (hitNum < heliHitsToKill) {
       assert.equal(targetHeli.alive, true, `Heli survives ${hitNum} direct SAM hit(s)`);
-      assert.equal(targetHeli.hp, 300 - hitNum * 100);
+      assert.equal(targetHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - hitNum * AIRCRAFT_ORDNANCE_DAMAGE);
     } else {
-      assert.equal(targetHeli.alive, false, "3 direct SAM hits kill Helicopter");
+      assert.equal(targetHeli.alive, false, `${heliHitsToKill} direct SAM hits kill Helicopter`);
       assert.equal(targetHeli.hp, 0);
     }
   }
 
-  // 3. Full-speed Heli Missile deals 100 air damage to enemy aircraft (2 kill P-47, 3 kill Heli)
+  // 3. Full-speed Heli Missile deals 100 air damage to enemy aircraft (kills 350-HP Heli in 4 hits)
   const heliAirState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
   const shooterHeli = addPlayer(heliAirState, "h1", "allied", "heli");
   const enemyHeli = addPlayer(heliAirState, "e1", "enemy", "heli");
-  for (let shot = 1; shot <= 3; shot++) {
+  for (let shot = 1; shot <= heliHitsToKill; shot++) {
     shooterHeli.x = -500;
     shooterHeli.y = 260;
     shooterHeli.dir = 1;
@@ -3651,9 +3661,9 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
       stepSimulation(heliAirState, { h1: {}, e1: {} });
       if (enemyHeli.hp < hpBefore || !enemyHeli.alive) break;
     }
-    assert.equal(hpBefore - enemyHeli.hp, AIRCRAFT_ORDNANCE_DAMAGE, `Full-speed heli missile shot #${shot} deals exact 100 air damage`);
+    assert.equal(hpBefore - enemyHeli.hp, Math.min(hpBefore, AIRCRAFT_ORDNANCE_DAMAGE), `Full-speed heli missile shot #${shot} deals exact 100 air damage`);
   }
-  assert.equal(enemyHeli.alive, false, "3 full-speed heli missiles kill enemy Helicopter");
+  assert.equal(enemyHeli.alive, false, `${heliHitsToKill} full-speed heli missiles kill enemy Helicopter`);
 
   // 4. P-47 Dive Bomb deals exact 100 air damage to enemy aircraft & ignores friendly aircraft
   const bombAirState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -3685,7 +3695,7 @@ test("SAM, full-speed Heli Missile, and P-47 Dive Bomb deal equal 100 air damage
   enemyTargetHeli.y = bomb.y + (bomb.vy - 380 / 60) / 60 - 22;
   enemyTargetHeli.vx = 0;
   stepSimulation(bombAirState, { p1: { right: true } });
-  assert.equal(enemyTargetHeli.hp, 200, "P-47 dive bomb deals exact 100 air damage to enemy Helicopter");
+  assert.equal(enemyTargetHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - AIRCRAFT_ORDNANCE_DAMAGE, "P-47 dive bomb deals exact 100 air damage to enemy Helicopter");
 
   // 2 P-47 dive bombs kill enemy P-47 (move earlier heli target out of the drop corridor)
   enemyTargetHeli.x = -5000;
@@ -3782,7 +3792,7 @@ test("Heli missile deals 70% damage & reduced blast when hitting before full boo
       break;
     }
   }
-  assert.equal(closeEnemy.hp, 300 - 70, "Unboosted heli missile deals exact 70% air damage (70)");
+  assert.equal(closeEnemy.hp, AIRCRAFT_CONFIG.heli.maxHp - 70, "Unboosted heli missile deals exact 70% air damage (70)");
   assert.equal(airExp?.reducedImpact, true);
 
   // 4. Elevated standoff shot completes drop + rapid boost and deals full 100% damage (160)
@@ -3918,7 +3928,7 @@ test("Shorter primary burst kills a plane only on 100% rapid-unload hits; missin
   assert.equal(BURST_MAX_TICKS, 80);
   assert.equal(BURST_MAX_TICKS / BURST_FIRE_INTERVAL, 16);
   assert.equal(AIRCRAFT_CONFIG.p47.primaryDamage, 13);
-  assert.equal(AIRCRAFT_CONFIG.heli.primaryDamage, 13);
+  assert.equal(AIRCRAFT_CONFIG.heli.primaryDamage, 14);
 
   const runBurstUnload = (shooterType, targetType, fireTicks) => {
     const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -3966,10 +3976,10 @@ test("Shorter primary burst kills a plane only on 100% rapid-unload hits; missin
   assert.equal(missedThree.alive, true, "Missing 3 bullets leaves enemy Plane alive with 31 HP");
   assert.equal(missedThree.hp, 31);
 
-  // Full 16/16 rapid-fire unload leaves tankier Helicopter (300 HP) alive at 92 HP
+  // Full 16/16 rapid-fire unload leaves tankier Helicopter alive after one burst
   const survivingHeli = runBurstUnload("p47", "heli", BURST_MAX_TICKS);
   assert.equal(survivingHeli.alive, true, "Tankier Helicopter survives a single full rapid-fire burst");
-  assert.equal(survivingHeli.hp, 92);
+  assert.equal(survivingHeli.hp, AIRCRAFT_CONFIG.heli.maxHp - 16 * AIRCRAFT_CONFIG.p47.primaryDamage);
 });
 
 test("P-47 Flight Lab weapons & hull tuning (updateP47Config), schema completeness, and weapons scenario work cleanly", () => {
@@ -4879,4 +4889,35 @@ test("Lab config store saves tuned configs to standalone JSON without touching s
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("Map layout: 6 bunkers (3 per side at 1.5x spacing) with 2x center no man's land and symmetric bases", () => {
+  assert.equal(BUNKER_X_POSITIONS.length, 6, "Map has 6 bunkers total");
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  assert.equal(state.bunkers.length, 6);
+
+  const leftBunkers = state.bunkers.filter((b) => b.x < 0);
+  const rightBunkers = state.bunkers.filter((b) => b.x > 0);
+  assert.equal(leftBunkers.length, 3, "3 bunkers on allied (negative) side");
+  assert.equal(rightBunkers.length, 3, "3 bunkers on enemy (positive) side");
+
+  const sameSideGap = 2430; // 10% shorter than 2700
+  assert.equal(leftBunkers[1].x - leftBunkers[0].x, sameSideGap);
+  assert.equal(leftBunkers[2].x - leftBunkers[1].x, sameSideGap);
+  assert.equal(rightBunkers[1].x - rightBunkers[0].x, sameSideGap);
+  assert.equal(rightBunkers[2].x - rightBunkers[1].x, sameSideGap);
+
+  const noMansLandGap = rightBunkers[0].x - leftBunkers[2].x;
+  assert.equal(noMansLandGap, 3646, "Center no man's land is 3646 (~10% shorter than 4050)");
+  assert.equal(leftBunkers[2].x, -rightBunkers[0].x, "No man's land is symmetric around x = 0");
+
+  assert.equal(WORLD_WIDTH, 19166);
+  assert.equal(MAX_X - MIN_X, WORLD_WIDTH);
+  assert.equal(BASES.allied.hqX, -7583);
+  assert.equal(BASES.enemy.hqX, 7583);
+  assert.equal(BASES.allied.hqX, -BASES.enemy.hqX);
+  assert.equal(leftBunkers[0].x - BASES.allied.hqX, 900, "First allied bunker sits 900m from allied HQ");
+  assert.equal(BASES.enemy.hqX - rightBunkers[2].x, 900, "First enemy bunker sits 900m from enemy HQ");
+  assert.ok(BASES.allied.siloX > MIN_X && BASES.enemy.siloX < MAX_X, "Bases fit inside world bounds");
+  assert.ok(VILLAGE_X_POSITIONS.every((vx) => vx > MIN_X && vx < MAX_X), "Villages fit inside world bounds");
 });

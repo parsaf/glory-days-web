@@ -54,7 +54,7 @@ let roomsList = [];
 let prevPhase = state.phase;
 let lastSentInputJson = "";
 let inputHeartbeat = 0;
-const b52Aiming = { active: false, targetX: 1800 };
+const b52Aiming = { active: false, targetX: 1823 };
 const seenEventKeys = new Set();
 
 function releaseUiFocus() {
@@ -289,7 +289,7 @@ const input = new KeyboardInput((action) => {
     const p = state.players[localPlayerId];
     if (p && !state.winner && (state.specialWeapons?.[p.team]?.available || 0) > 0) {
       b52Aiming.active = true;
-      b52Aiming.targetX = p.team === "allied" ? 1800 : -1800;
+      b52Aiming.targetX = p.team === "allied" ? 1823 : -1823;
       input.menuOpen = false;
       input.b52Aiming = true;
       hud.setMenuOpen(false);

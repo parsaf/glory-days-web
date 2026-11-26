@@ -1175,7 +1175,8 @@ export function spawnPlayerHeliTest(state, playerId, mode = "hover") {
     player.landedAtBase = false;
     player.passengers = Array(Math.min(4, cabinCap)).fill("infantry");
   } else if (mode === "weapons") {
-    player.x = dir * -700;
+    const targetBunker = state.bunkers.find((b) => b.id === (player.team === "allied" ? "bunker_2" : "bunker_3")) || state.bunkers[2];
+    player.x = targetBunker ? targetBunker.x - dir * 700 : dir * -700;
     player.y = 150;
     player.vx = 0;
     player.vy = 0;
@@ -1194,32 +1195,31 @@ export function spawnPlayerHeliTest(state, playerId, mode = "hover") {
         u.passiveDummy = true;
       }
     }
-    const centerBunker = state.bunkers.find((b) => b.id === "bunker_2") || state.bunkers[2];
-    if (centerBunker) {
-      centerBunker.owner = enemyTeam;
-      centerBunker.hp = DEFENSE_CONFIG.bunker.maxHp;
-      centerBunker.maxHp = DEFENSE_CONFIG.bunker.maxHp;
-      centerBunker.passiveDummy = true;
+    if (targetBunker) {
+      targetBunker.owner = enemyTeam;
+      targetBunker.hp = DEFENSE_CONFIG.bunker.maxHp;
+      targetBunker.maxHp = DEFENSE_CONFIG.bunker.maxHp;
+      targetBunker.passiveDummy = true;
     }
   } else if (mode === "paratroop") {
-    player.x = dir * -320;
+    const targetBunker = state.bunkers.find((b) => b.id === (player.team === "allied" ? "bunker_2" : "bunker_3")) || state.bunkers[2];
+    player.x = targetBunker ? targetBunker.x - dir * 320 : dir * -320;
     player.y = 175;
     player.vx = 0;
     player.vy = 0;
     player.landedAtBase = false;
     player.passengers = Array(Math.min(4, cabinCap)).fill("infantry");
-    const centerBunker = state.bunkers.find((b) => b.id === "bunker_2") || state.bunkers[2];
-    if (centerBunker) {
-      centerBunker.owner = "neutral";
-      centerBunker.hp = DEFENSE_CONFIG.bunker.maxHp;
-      centerBunker.maxHp = DEFENSE_CONFIG.bunker.maxHp;
-      centerBunker.passiveDummy = false;
+    if (targetBunker) {
+      targetBunker.owner = "neutral";
+      targetBunker.hp = DEFENSE_CONFIG.bunker.maxHp;
+      targetBunker.maxHp = DEFENSE_CONFIG.bunker.maxHp;
+      targetBunker.passiveDummy = false;
     }
     for (const offset of [240, 200, 160]) {
       spawnGroundUnit(state, player.team, "infantry", player.x - dir * offset);
     }
   } else if (mode === "rescue") {
-    player.x = dir * -4620;
+    player.x = base.hqX + dir * 780;
     player.y = 115;
     player.vx = 0;
     player.vy = 0;
@@ -1359,7 +1359,7 @@ export function launchSpecialWeapon(state, playerId, weaponType, opts = {}) {
     const cfg = STRATEGIC_CONFIG.b52_raid;
     sw.available -= 1;
     const dir = player.team === "allied" ? 1 : -1;
-    const defaultTargetX = player.team === "allied" ? 1800 : -1800;
+    const defaultTargetX = player.team === "allied" ? 1823 : -1823;
     const targetX = clamp(Number.isFinite(opts.targetX) ? opts.targetX : defaultTargetX, MIN_X + 800, MAX_X - 800);
     const b52 = {
       id: `b52_${state.nextEntityId++}`,
@@ -3921,7 +3921,7 @@ function updateHeliEvasion(state, bot, ai, inp, frontlineX, forwardDir) {
     } else if (bot.y >= 115 && (threat.vy > 35 || threat.y >= bot.y)) {
       ai.evadePattern = "drop";
       ai.evadeTicks = HELI_BOT_CONFIG.evadeDropTicks;
-      ai.evadeDir = bot.dir;
+      ai.evadeDir = threat.vx >= 0 ? 1 : -1;
     } else {
       ai.evadePattern = "climb";
       ai.evadeTicks = HELI_BOT_CONFIG.evadeClimbTicks;
@@ -3933,7 +3933,9 @@ function updateHeliEvasion(state, bot, ai, inp, frontlineX, forwardDir) {
 
   ai.evadeTicks -= 1;
   if (ai.evadePattern === "drop") {
-    const brakeBuffer = Math.max(0, -(bot.vy || 0) * 0.16);
+    const downSpeed = Math.max(0, -(bot.vy || 0));
+    const pullAccel = Math.max(200, AIRCRAFT_CONFIG.heli.accelY || 560);
+    const brakeBuffer = (downSpeed * downSpeed) / (2 * pullAccel) + 4;
     if (bot.y > HELI_BOT_CONFIG.evadeFloorY + brakeBuffer) inp.down = true;
     else inp.up = true;
     if (ai.evadeDir > 0) inp.right = true;

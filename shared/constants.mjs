@@ -1,9 +1,9 @@
 export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
 
-export const MIN_X = -7400;
-export const MAX_X = 7400;
-export const WORLD_WIDTH = MAX_X - MIN_X; // 14800
+export const MIN_X = -9583;
+export const MAX_X = 9583;
+export const WORLD_WIDTH = MAX_X - MIN_X; // 19166
 export const GROUND_Y = 0;
 export const CEILING_Y = 660;
 
@@ -28,73 +28,73 @@ export const BURST_RECHARGE_RATE = 3;      // refills 80 ticks in 27 ticks (0.45
 export const BASES = {
   allied: {
     team: "allied",
-    hqX: -5400,
-    padMinX: -5320,
-    padMaxX: -5040,
-    padCenterX: -5180,
-    stripMinX: -6740,
-    stripMaxX: -5540,
-    stripCenterX: -6140,
-    stripSpawnX: -6540,
-    serviceMinX: -6235,
-    serviceMaxX: -6045,
-    siloX: -6920,
+    hqX: -7583,
+    padMinX: -7503,
+    padMaxX: -7223,
+    padCenterX: -7363,
+    stripMinX: -8923,
+    stripMaxX: -7723,
+    stripCenterX: -8323,
+    stripSpawnX: -8723,
+    serviceMinX: -8418,
+    serviceMaxX: -8228,
+    siloX: -9103,
     maxHp: 5000
   },
   enemy: {
     team: "enemy",
-    hqX: 5400,
-    padMinX: 5040,
-    padMaxX: 5320,
-    padCenterX: 5180,
-    stripMinX: 5540,
-    stripMaxX: 6740,
-    stripCenterX: 6140,
-    stripSpawnX: 6540,
-    serviceMinX: 6045,
-    serviceMaxX: 6235,
-    siloX: 6920,
+    hqX: 7583,
+    padMinX: 7223,
+    padMaxX: 7503,
+    padCenterX: 7363,
+    stripMinX: 7723,
+    stripMaxX: 8923,
+    stripCenterX: 8323,
+    stripSpawnX: 8723,
+    serviceMinX: 8228,
+    serviceMaxX: 8418,
+    siloX: 9103,
     maxHp: 5000
   }
 };
 
-export const BUNKER_X_POSITIONS = [-3600, -1800, 0, 1800, 3600];
+export const BUNKER_X_POSITIONS = [-6683, -4253, -1823, 1823, 4253, 6683];
 
 // Aircraft Stats & Physics Tuning
 export const AIRCRAFT_CONFIG = {
   heli: {
     id: "heli",
     label: "Attack & Transport Helicopter",
-    maxHp: 300,
-    maxSpeedX: 380,
+    maxHp: 350,
+    maxSpeedX: 360,
     maxSpeedY: 270,
-    accelX: 700,
-    accelY: 720,
+    accelX: 670,
+    accelY: 560,
     horizDragRate: 2.53,
     groundDragRate: 4.6,
-    verticalDamping: 3.0,
-    maxTiltPitch: 0.24,
-    tiltResponse: 8.0,
+    verticalDamping: 2.5,
+    maxTiltPitch: 0.5,
+    tiltResponse: 9.5,
     maxSecondary: 8,
-    secondaryCooldownTicks: 22,
+    secondaryCooldownTicks: 18,
     cabinCapacity: 8,
-    turnDuration: 0.54,
+    turnDuration: 0.31,
     turnSpeedThreshold: 35,
     turnDriftScale: 0.45,
-    idleSinkSpeed: 24,
-    crashLandingVy: 235,
-    primarySpeed: 1150,
+    idleSinkSpeed: 72,
+    crashLandingVy: 185,
+    primarySpeed: 1000,
     primaryRange: 1100,
     primaryAngleDeg: 0, // straight out front of cockpit (tilts with pitch)
-    primaryDamage: 13,
-    missileSpeed: 960,
+    primaryDamage: 14,
+    missileSpeed: 910,
     missileDamage: 160,
     missileAirDamage: 100,
     secondaryDamage: 160,
     missileFuelDistance: 4000,
-    pickupMaxAlt: 15,
+    pickupMaxAlt: 12,
     pickupMaxSpeed: 95,
-    civAttractRadius: 180,
+    civAttractRadius: 400,
     paraDropVxFactor: 0.25,
     paraDescentSpeed: 65,
     hitRadius: 34
@@ -555,7 +555,7 @@ export const REQUISITION_MENU = [
 export const BASE_INCOME_PER_SEC = 10;
 export const BUNKER_INCOME_PER_SEC = 6;
 export const CIVILIAN_KILL_PENALTY = 100;
-export const VILLAGE_X_POSITIONS = [-2700, -900, 900, 2700];
+export const VILLAGE_X_POSITIONS = [-5468, -3038, -910, 910, 3038, 5468];
 
 // Special Weapon Unlock Goals (Z = B-52, X = V2; max 2 per game: 1 civilian rescue + 1 accuracy raid)
 export const SPECIAL_WEAPON_CIV_GOAL_BASE = 10;
