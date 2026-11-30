@@ -78,6 +78,7 @@ export const AIRCRAFT_CONFIG = {
     maxSecondary: 8,
     secondaryCooldownTicks: 18,
     cabinCapacity: 8,
+    civilianCapacity: 8,
     turnDuration: 0.31,
     turnSpeedThreshold: 35,
     turnDriftScale: 0.45,
@@ -94,6 +95,7 @@ export const AIRCRAFT_CONFIG = {
     missileFuelDistance: 4000,
     pickupMaxAlt: 12,
     pickupMaxSpeed: 95,
+    civAttractMaxAlt: 180,
     civAttractRadius: 400,
     paraDropVxFactor: 0.25,
     paraDescentSpeed: 65,
@@ -142,6 +144,7 @@ export const AIRCRAFT_CONFIG = {
     maxSecondary: 12,
     secondaryCooldownTicks: 18,
     cabinCapacity: 0,
+    civilianCapacity: 0,
     turnDuration: 0.48,
     sineOmega: 1.15,           // long horizontal wavelength
     sineAmpVel: 18,            // gentle vertical velocity wave
@@ -405,10 +408,12 @@ export const HELI_TUNING_SCHEMA = [
   {
     group: "Transport, Paratroopers & Rescue",
     items: [
-      { key: "cabinCapacity", label: "Cabin Passenger Capacity", min: 2, max: 16, step: 1, unit: "slots", desc: "Max combined infantry and rescued civilians carried onboard." },
-      { key: "pickupMaxAlt", label: "Max Pickup / Boarding Alt", min: 5, max: 60, step: 1, unit: "m", desc: "Highest altitude allowing civilian boarding, infantry loading, and low-hover troop dropoff." },
-      { key: "pickupMaxSpeed", label: "Max Pickup Horiz Speed", min: 20, max: 220, step: 5, unit: "px/s", desc: "Fastest horizontal speed |vx| allowed when boarding civilians or friendly infantry." },
-      { key: "civAttractRadius", label: "Civilian Attract Radius", min: 60, max: 450, step: 10, unit: "m", desc: "Horizontal distance from which stranded civilians notice a low chopper and sprint to board." },
+      { key: "cabinCapacity", label: "Paratrooper Cabin Capacity", min: 2, max: 16, step: 1, unit: "slots", desc: "Max paratroopers / friendly infantry carried onboard (independent of civilians)." },
+      { key: "civilianCapacity", label: "Civilian Cabin Capacity", min: 1, max: 16, step: 1, unit: "civs", desc: "Max rescued civilians carried onboard (independent of paratroopers)." },
+      { key: "pickupMaxAlt", label: "Max Infantry Pickup / Drop Alt", min: 5, max: 60, step: 1, unit: "m", desc: "Highest altitude allowing friendly infantry loading and low-hover troop dropoff." },
+      { key: "pickupMaxSpeed", label: "Max Infantry Pickup Speed", min: 20, max: 220, step: 5, unit: "px/s", desc: "Fastest horizontal speed |vx| allowed when boarding friendly infantry." },
+      { key: "civAttractMaxAlt", label: "Low-Flying Civ Attract Alt", min: 40, max: 350, step: 10, unit: "m", desc: "Maximum helicopter altitude at which stranded civilians run toward the chopper." },
+      { key: "civAttractRadius", label: "Civilian Visual Attract Radius", min: 60, max: 600, step: 10, unit: "m", desc: "Horizontal distance from which stranded civilians notice a low chopper and sprint to board." },
       { key: "paraDropVxFactor", label: "Paratroop Drift Inherited", min: 0, max: 1.0, step: 0.05, unit: "×", desc: "Fraction of helicopter horizontal velocity inherited by dropped paratroopers." },
       { key: "paraDescentSpeed", label: "Paratroop Descent Speed", min: 25, max: 150, step: 5, unit: "px/s", desc: "Vertical parachute descent rate of dropped paratroopers." }
     ]
@@ -556,6 +561,16 @@ export const BASE_INCOME_PER_SEC = 10;
 export const BUNKER_INCOME_PER_SEC = 6;
 export const CIVILIAN_KILL_PENALTY = 100;
 export const VILLAGE_X_POSITIONS = [-5468, -3038, -910, 910, 3038, 5468];
+// 5 allowed civilian spawn zones: 4 inner bunkers (excluding base-adjacent -6683 and +6683) + center of no man's land
+export const CIVILIAN_SPAWN_X_POSITIONS = [-4253, -1823, 0, 1823, 4253];
+export const CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS = 2;
+export const CIVILIAN_SPAWN_PER_SPOT_TOTAL = 10;
+export const CIVILIAN_SPAWN_INITIAL_PER_SPOT = 6;
+export const CIVILIAN_GAME_HARD_CAP = 60;
+export const CIVILIAN_SPAWN_INTERVALS = {
+  slow: 600,   // 10s per civilian at 60 Hz
+  medium: 300  // 5s per civilian at 60 Hz
+};
 
 // Special Weapon Unlock Goals (Z = B-52, X = V2; max 2 per game: 1 civilian rescue + 1 accuracy raid)
 export const SPECIAL_WEAPON_CIV_GOAL_BASE = 10;
@@ -675,7 +690,7 @@ export const UNIT_CONFIG = {
     hp: 150,
     maxHp: 150,
     speed: 82,
-    cabinCapacity: 6
+    cabinCapacity: 8
   },
   supply_truck: {
     key: "6",

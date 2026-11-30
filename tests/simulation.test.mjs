@@ -23,7 +23,13 @@ import {
   CAMERA_CONFIG,
   CAMERA_TUNING_SCHEMA,
   CEILING_Y,
+  CIVILIAN_GAME_HARD_CAP,
   CIVILIAN_KILL_PENALTY,
+  CIVILIAN_SPAWN_INITIAL_PER_SPOT,
+  CIVILIAN_SPAWN_INTERVALS,
+  CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS,
+  CIVILIAN_SPAWN_PER_SPOT_TOTAL,
+  CIVILIAN_SPAWN_X_POSITIONS,
   DEFAULT_BUNKER_CONFIG,
   DEFAULT_CAMERA_CONFIG,
   DEFAULT_GROUND_BEHAVIOR_CONFIG,
@@ -988,14 +994,26 @@ test("Phase 2: Civilian distress, Helicopter & [5] Ambulance rescue payout ($40N
   assert.equal(handlePlayerUtility(state, "p1"), true);
   assert.equal(handlePlayerUtility(state, "p1"), false, "E key cannot drop rescued civilians as paratroopers");
 
-  // Land on friendly pad -> automatic payout = 40*2 + 15*4 = $140
+  // Land on friendly pad -> civilians offboard in a line toward base HQ and pay out on touching HQ
   const fundsBeforeUnload = state.teamFunds.allied;
   heli.x = BASES.allied.padCenterX;
   heli.y = 0;
   heli.vx = 0;
   stepSimulation(state, { p1: {} });
-  assert.equal(state.teamFunds.allied, fundsBeforeUnload + calculateCivilianPayout(2));
   assert.equal(heli.passengers.length, 0);
+  assert.equal(state.offboardingCivilians.length, 2, "Touching down on pad offboards civilians onto base tarmac");
+  let heliRescueEv = null;
+  for (let t = 0; t < 300; t++) {
+    stepSimulation(state, { p1: {} });
+    const ev = state.events.find((e) => e.type === "civilians_rescued" && e.by === "heli");
+    if (ev) {
+      heliRescueEv = ev;
+      break;
+    }
+  }
+  assert.ok(heliRescueEv, "Offboarded civilians reach HQ and trigger payout");
+  assert.equal(heliRescueEv.payout, calculateCivilianPayout(2));
+  assert.ok(state.teamFunds.allied >= fundsBeforeUnload + calculateCivilianPayout(2));
 
   // 2. Field Ambulance [5] drives to civilian, boards, and returns to HQ for payout
   const ambState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
@@ -2282,32 +2300,44 @@ test("Special weapon bonus unlocks from 10 civilian rescues (20 with >1 heli), o
   assert.equal(getCivilianSpecialGoal(state, "allied"), SPECIAL_WEAPON_CIV_GOAL_BASE);
   assert.equal(state.specialWeapons.allied.available, 0);
 
+  const runOffboard = (st) => {
+    for (let t = 0; t < 300; t++) {
+      stepSimulation(st, {});
+      if ((st.offboardingCivilians || []).length === 0) break;
+    }
+  };
+
   // Rescue 6 civilians + 3 via ambulance = 9 -> still locked
   heli.passengers = ["civilian", "civilian", "civilian", "civilian", "civilian", "civilian"];
   heli.x = BASES.allied.padCenterX;
   heli.y = 0;
-  stepSimulation(state, { p1: {} });
+  runOffboard(state);
   assert.equal(state.stats.allied.civiliansRescued, 6);
   assert.equal(state.specialWeapons.allied.available, 0);
 
-  const amb = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
-  amb.passengers = ["civilian", "civilian", "civilian"];
-  amb.returningToBase = true;
-  stepSimulation(state, { p1: {} });
+  const amb1 = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
+  amb1.passengers = ["civilian", "civilian", "civilian"];
+  amb1.returningToBase = true;
+  runOffboard(state);
   assert.equal(state.stats.allied.civiliansRescued, 9);
   assert.equal(state.specialWeapons.allied.available, 0, "9 rescued civilians is one short of the 10-rescue unlock goal");
 
   // 10th rescued civilian unlocks 1 team special weapon
-  amb.passengers = ["civilian"];
-  amb.returningToBase = true;
-  stepSimulation(state, { p1: {} });
+  const amb2 = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
+  amb2.passengers = ["civilian"];
+  amb2.returningToBase = true;
+  let unlockedEv = false;
+  for (let t = 0; t < 300; t++) {
+    stepSimulation(state, {});
+    if (state.events.some((e) => e.type === "special_weapon_unlocked" && e.team === "allied" && e.reason === "civilians")) {
+      unlockedEv = true;
+    }
+    if ((state.offboardingCivilians || []).length === 0 && !state.units.includes(amb2)) break;
+  }
   assert.equal(state.stats.allied.civiliansRescued, 10);
   assert.equal(state.specialWeapons.allied.available, 1);
   assert.equal(state.specialWeapons.allied.civilianEarned, true);
-  assert.ok(
-    state.events.some((e) => e.type === "special_weapon_unlocked" && e.team === "allied" && e.reason === "civilians"),
-    "10th rescued civilian emits special_weapon_unlocked event"
-  );
+  assert.ok(unlockedEv, "10th rescued civilian emits special_weapon_unlocked event");
 
   // Teammate P-47 (who did not rescue civilians) chooses V2 ('x'), using up the shared special weapon so B-52 cannot also launch
   const v2 = launchSpecialWeapon(state, "p2", "x");
@@ -2317,12 +2347,14 @@ test("Special weapon bonus unlocks from 10 civilian rescues (20 with >1 heli), o
   assert.equal(launchSpecialWeapon(state, "p1", "z"), false, "Cannot also launch B-52 after choosing V2");
 
   // Rescuing 10+ more civilians never grants civilian bonus a second time in the same match
-  amb.passengers = ["civilian", "civilian", "civilian", "civilian", "civilian", "civilian"];
-  amb.returningToBase = true;
-  stepSimulation(state, { p1: {} });
-  amb.passengers = ["civilian", "civilian", "civilian", "civilian", "civilian"];
-  amb.returningToBase = true;
-  stepSimulation(state, { p1: {} });
+  const amb3 = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
+  amb3.passengers = Array(6).fill("civilian");
+  amb3.returningToBase = true;
+  runOffboard(state);
+  const amb4 = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
+  amb4.passengers = Array(5).fill("civilian");
+  amb4.returningToBase = true;
+  runOffboard(state);
   assert.equal(state.stats.allied.civiliansRescued, 21);
   assert.equal(state.specialWeapons.allied.available, 0, "Civilian rescue special weapon bonus is awarded only once per game");
 
@@ -2332,22 +2364,27 @@ test("Special weapon bonus unlocks from 10 civilian rescues (20 with >1 heli), o
   addPlayer(multiState, "p2", "allied", "heli");
   assert.equal(getCivilianSpecialGoal(multiState, "allied"), SPECIAL_WEAPON_CIV_GOAL_MULTI_HELI);
 
-  const mAmb = spawnGroundUnit(multiState, "allied", "5", BASES.allied.hqX + 40);
-  mAmb.passengers = Array(10).fill("civilian");
-  mAmb.returningToBase = true;
-  stepSimulation(multiState, {});
+  const mAmb1 = spawnGroundUnit(multiState, "allied", "5", BASES.allied.hqX + 40);
+  mAmb1.passengers = Array(8).fill("civilian");
+  mAmb1.returningToBase = true;
+  runOffboard(multiState);
+  const mAmb2 = spawnGroundUnit(multiState, "allied", "5", BASES.allied.hqX + 40);
+  mAmb2.passengers = Array(2).fill("civilian");
+  mAmb2.returningToBase = true;
+  runOffboard(multiState);
   assert.equal(multiState.stats.allied.civiliansRescued, 10);
   assert.equal(multiState.specialWeapons.allied.available, 0, "With >1 heli on team, 10 rescues does NOT unlock yet");
 
-  mAmb.passengers = Array(9).fill("civilian");
-  mAmb.returningToBase = true;
-  stepSimulation(multiState, {});
+  const mAmb3 = spawnGroundUnit(multiState, "allied", "5", BASES.allied.hqX + 40);
+  mAmb3.passengers = Array(9).fill("civilian");
+  mAmb3.returningToBase = true;
+  runOffboard(multiState);
   assert.equal(multiState.specialWeapons.allied.available, 0, "19 rescues still locked when goal is 20");
 
   h1.passengers = ["civilian"];
   h1.x = BASES.allied.padCenterX;
   h1.y = 0;
-  stepSimulation(multiState, {});
+  runOffboard(multiState);
   assert.equal(multiState.stats.allied.civiliansRescued, 20);
   assert.equal(multiState.specialWeapons.allied.available, 1, "20th rescued civilian unlocks special weapon with 2 helis on team");
 });
@@ -2409,7 +2446,10 @@ test("Special weapon accuracy bonus unlocks on 100% single-raid enemy ground hit
   const amb = spawnGroundUnit(state, "allied", "5", BASES.allied.hqX + 40);
   amb.passengers = Array(10).fill("civilian");
   amb.returningToBase = true;
-  stepSimulation(state, {});
+  for (let t = 0; t < 300; t++) {
+    stepSimulation(state, {});
+    if ((state.offboardingCivilians || []).length === 0) break;
+  }
   assert.equal(state.specialWeapons.allied.available, 2);
   assert.equal(state.specialWeapons.allied.earnedCount, 2, "Total special weapons earned per game caps at 2 (1 civilian + 1 accuracy)");
 
@@ -3357,7 +3397,7 @@ test("Chopper Flight Lab config patching (updateHeliConfig), schema completeness
         assert.ok(Number.isFinite(DEFAULT_HELI_CONFIG[item.key]), `Schema key ${item.key} is finite`);
       }
     }
-    assert.equal(schemaKeyCount, 28);
+    assert.equal(schemaKeyCount, 30);
 
     // 2. Patching updates fields, syncs missileDamage <-> secondaryDamage, and ignores unknown keys
     const updated = updateHeliConfig({
@@ -4930,4 +4970,206 @@ test("Map layout: 6 bunkers (3 per side at 1.5x spacing) with 2x center no man's
   assert.equal(BASES.enemy.hqX - rightBunkers[2].x, 900, "First enemy bunker sits 900m from enemy HQ");
   assert.ok(BASES.allied.siloX > MIN_X && BASES.enemy.siloX < MAX_X, "Bases fit inside world bounds");
   assert.ok(VILLAGE_X_POSITIONS.every((vx) => vx > MIN_X && vx < MAX_X), "Villages fit inside world bounds");
+});
+
+test("Civilian mechanics: low-flying heli attraction, landed-stationary boarding, and independent 8+8 capacities", () => {
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  const heli = addPlayer(state, "p1", "allied", "heli");
+  assert.equal(heli.cabinCapacity, 8, "Heli paratrooper capacity is 8");
+  assert.equal(heli.civilianCapacity, 8, "Heli civilian capacity is 8");
+
+  // 1. Low-flying heli within visual range attracts civilians, but will NOT board until landed and stationary
+  heli.x = -500;
+  heli.y = 120; // Low-flying within civAttractMaxAlt (180), above ground
+  heli.vx = 0;
+  heli.passengers = [];
+  const civ = spawnCivilian(state, -350, -350);
+
+  for (let t = 0; t < 180; t++) {
+    // Hold hover at y=120 above the spot
+    stepSimulation(state, { p1: { up: heli.vy < 0 } });
+  }
+  assert.equal(state.civilians.length, 1, "Hovering airborne heli does NOT board civilians");
+  assert.ok(Math.abs(civ.x - heli.x) <= 24, "Attracted civilian ran toward low-flying heli");
+
+  // Landed but still moving horizontally -> still does NOT board
+  heli.y = 0;
+  heli.vx = 40;
+  stepSimulation(state, { p1: { right: true } });
+  assert.equal(state.civilians.length, 1, "Moving landed heli does NOT board civilians");
+
+  // Landed and stationary -> boards immediately
+  heli.vx = 0;
+  heli.vy = 0;
+  heli.y = 0;
+  heli.x = civ.x;
+  stepSimulation(state, { p1: {} });
+  assert.equal(state.civilians.length, 0, "Completely landed and stationary heli boards civilian");
+  assert.equal(heli.passengers.filter((p) => p === "civilian").length, 1);
+
+  // 2. Independent capacities: 8 paratroopers + 8 civilians = 16 onboard; 9th of each is blocked
+  heli.passengers = Array(8).fill("infantry");
+  const civs = [];
+  for (let i = 0; i < 9; i++) {
+    civs.push(spawnCivilian(state, heli.x, heli.x));
+  }
+  for (let t = 0; t < 5; t++) {
+    heli.vx = 0;
+    heli.vy = 0;
+    heli.y = 0;
+    stepSimulation(state, { p1: {} });
+  }
+  assert.equal(heli.passengers.filter((p) => p === "civilian").length, 8, "Boards up to 8 civilians independently of 8 paratroopers");
+  assert.equal(heli.passengers.filter((p) => p === "infantry").length, 8, "Retains all 8 paratroopers alongside 8 civilians");
+  assert.equal(heli.passengers.length, 16, "Combined cabin holds 8 paratroopers + 8 civilians");
+  assert.equal(state.civilians.length, 1, "9th civilian cannot board when 8 civilian slots are full");
+
+  // Cannot board a 9th paratrooper either, even if 0 civilians onboard
+  heli.passengers = Array(8).fill("infantry");
+  const extraInf = spawnGroundUnit(state, "allied", "infantry", heli.x);
+  stepSimulation(state, { p1: { down: true } });
+  assert.equal(heli.passengers.filter((p) => p === "infantry").length, 8, "9th paratrooper blocked when 8 paratrooper slots are full");
+  assert.ok(state.units.includes(extraInf), "9th paratrooper remains on ground when paratrooper slots are full");
+});
+
+test("Civilian spawner: 12 pre-spawned across 2 of 5 allowed spots, max 10/spot, rotation, and 60 hard cap", () => {
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: true });
+  assert.deepEqual(CIVILIAN_SPAWN_X_POSITIONS, [-4253, -1823, 0, 1823, 4253], "Excludes base-adjacent bunkers -6683 and +6683");
+  assert.equal(state.civilians.length, 12, "Game starts with 12 pre-spawned civilians");
+  assert.equal(state.civilianSpawner.totalSpawned, 12);
+  assert.equal(state.civilianSpawner.activeSpots.length, CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS);
+
+  const [spotA, spotB] = state.civilianSpawner.activeSpots;
+  assert.notEqual(spotA.x, spotB.x, "Initial 2 active spawn spots are distinct");
+  assert.ok(CIVILIAN_SPAWN_X_POSITIONS.includes(spotA.x) && CIVILIAN_SPAWN_X_POSITIONS.includes(spotB.x));
+  assert.equal(state.civilians.filter((c) => c.villageX === spotA.x).length, CIVILIAN_SPAWN_INITIAL_PER_SPOT);
+  assert.equal(state.civilians.filter((c) => c.villageX === spotB.x).length, CIVILIAN_SPAWN_INITIAL_PER_SPOT);
+  assert.ok(
+    spotA.intervalTicks === CIVILIAN_SPAWN_INTERVALS.slow || spotA.intervalTicks === CIVILIAN_SPAWN_INTERVALS.medium,
+    "Spawn rate is randomly slow or medium"
+  );
+
+  // Advance until initial spots finish generating 10 each and rotate, and verify hard cap of 60
+  const seenSpotIds = new Set(state.civilianSpawner.activeSpots.map((s) => s.id));
+  for (let t = 0; t < 30000; t++) {
+    // Clear map civilians periodically so we also verify spawner doesn't exceed 60 total generated
+    if (state.civilians.length > 20) state.civilians.length = 0;
+    stepSimulation(state, {});
+    for (const s of state.civilianSpawner.activeSpots) seenSpotIds.add(s.id);
+    assert.ok(
+      state.civilianSpawner.activeSpots.length <= CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS,
+      "Never more than 2 active spawn spots simultaneously"
+    );
+    if (state.civilianSpawner.activeSpots.length === 2) {
+      assert.notEqual(
+        state.civilianSpawner.activeSpots[0].x,
+        state.civilianSpawner.activeSpots[1].x,
+        "Simultaneous active spawn spots are always distinct"
+      );
+    }
+    if (state.civilianSpawner.totalSpawned >= CIVILIAN_GAME_HARD_CAP && state.civilianSpawner.activeSpots.length === 0) {
+      break;
+    }
+  }
+  assert.equal(state.civilianSpawner.totalSpawned, CIVILIAN_GAME_HARD_CAP, "Hard cap of 60 total civilians enforced");
+  assert.equal(state.civilianSpawner.activeSpots.length, 0, "All active spots retire once 60 civilians have spawned");
+  assert.ok(seenSpotIds.size >= 6, `Multiple 10-civilian spots rotated cleanly (saw ${seenSpotIds.size} spots)`);
+
+  // Step 2000 more ticks after hard cap: zero extra spawns
+  const beforeCapCheck = state.civilians.length;
+  for (let t = 0; t < 2000; t++) stepSimulation(state, {});
+  assert.equal(state.civilians.length, beforeCapCheck);
+  assert.equal(state.civilianSpawner.totalSpawned, CIVILIAN_GAME_HARD_CAP);
+});
+
+test("Ambulance mechanics: capacity 8, always faces away from base, one-way outbound/reverse, line offboard & retire", () => {
+  assert.equal(UNIT_CONFIG.ambulance.cabinCapacity, 8, "Ambulance capacity is 8");
+
+  // 1. Allied ambulance packs 8 civilians at first spot and immediately reverses without visiting further spot
+  const state = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  state.civilianSpawner = {
+    activeSpots: [
+      { id: "s1", x: -1823, rate: "medium", intervalTicks: 300, cooldownTicks: 999999, spawnedCount: 8, maxSpawns: 10 },
+      { id: "s2", x: 1823, rate: "slow", intervalTicks: 600, cooldownTicks: 999999, spawnedCount: 8, maxSpawns: 10 }
+    ],
+    totalSpawned: 16,
+    nextSpotId: 3
+  };
+  for (let i = 0; i < 8; i++) spawnCivilian(state, -1823, -1823);
+  for (let i = 0; i < 4; i++) spawnCivilian(state, 1823, 1823);
+
+  const amb = spawnGroundUnit(state, "allied", "ambulance", -2200);
+  let sawFullReverse = false;
+  let sawOffboardLine = false;
+  let sawRescueEvent = false;
+  let retired = false;
+
+  for (let t = 0; t < 6000; t++) {
+    stepSimulation(state, {});
+    if (state.units.includes(amb)) {
+      assert.equal(amb.dir, 1, "Allied ambulance ALWAYS faces away from base (+1), even when reversing");
+      if (amb.returningToBase && amb.vx < 0) {
+        sawFullReverse = true;
+        assert.ok(amb.x < -1500, "Packed ambulance reverses back immediately instead of continuing to farthest spot +1823");
+      }
+    }
+    if (state.offboardingCivilians.length > 0) {
+      sawOffboardLine = true;
+      assert.ok(state.offboardingCivilians.every((c) => c.dir === -1 && c.vx < 0), "Offboarding civilians run toward Allied HQ");
+    }
+    if (state.events.some((e) => e.type === "civilians_rescued" && e.by === "ambulance" && e.count === 8)) {
+      sawRescueEvent = true;
+    }
+    if (state.events.some((e) => e.type === "ambulance_retired" && e.unitId === amb.id)) {
+      retired = true;
+      break;
+    }
+  }
+  assert.equal(sawFullReverse, true);
+  assert.equal(sawOffboardLine, true);
+  assert.equal(sawRescueEvent, true, "All 8 civilians offboarded and counted in payout");
+  assert.equal(retired, true, "Ambulance disappears after offboarding civilians (1-time use)");
+  assert.equal(state.units.includes(amb), false);
+  assert.equal(state.offboardingCivilians.length, 0);
+
+  // 2. Partially loaded ambulance drives to farthest active spawn point (+1823), reverses straight back, and enemy ambulance faces -1
+  const partState = createInitialState({ includePracticeTargets: false, includeCivilians: false });
+  partState.civilianSpawner = {
+    activeSpots: [
+      { id: "s1", x: -1823, rate: "medium", intervalTicks: 300, cooldownTicks: 999999, spawnedCount: 2, maxSpawns: 10 },
+      { id: "s2", x: 1823, rate: "slow", intervalTicks: 600, cooldownTicks: 999999, spawnedCount: 2, maxSpawns: 10 }
+    ],
+    totalSpawned: 4,
+    nextSpotId: 3
+  };
+  spawnCivilian(partState, -1823, -1823);
+  spawnCivilian(partState, 1823, 1823);
+  const enemyAmb = spawnGroundUnit(partState, "enemy", "ambulance", 2200);
+  let reachedFarthest = false;
+  let enemyRetired = false;
+  for (let t = 0; t < 15000; t++) {
+    stepSimulation(partState, {});
+    if (partState.units.includes(enemyAmb)) {
+      assert.equal(enemyAmb.dir, -1, "Enemy ambulance ALWAYS faces away from base (-1)");
+      if (enemyAmb.x <= -1823) reachedFarthest = true;
+    }
+    if (partState.events.some((e) => e.type === "ambulance_retired" && e.unitId === enemyAmb.id)) {
+      enemyRetired = true;
+      break;
+    }
+  }
+  assert.equal(reachedFarthest, true, "Partially filled ambulance drives all the way to farthest active spawn point");
+  assert.equal(enemyRetired, true, "Enemy ambulance retires at enemy base after offboarding");
+
+  // 3. Network snapshot carries civilianSpawner and offboardingCivilians for client-side stepSimulation
+  const snapState = createInitialState({ includePracticeTargets: false, includeCivilians: true });
+  const hSnap = addPlayer(snapState, "p1", "allied", "heli");
+  hSnap.x = BASES.allied.padCenterX;
+  hSnap.y = 0;
+  hSnap.passengers = ["infantry", "civilian", "civilian"];
+  stepSimulation(snapState, { p1: {} });
+  const snap = createNetworkSnapshot(snapState);
+  assert.ok(snap.civilianSpawner && snap.civilianSpawner.activeSpots.length === 2);
+  assert.equal(snap.offboardingCivilians.length, 2);
+  assert.doesNotThrow(() => stepSimulation(snap, {}), "Snapshot supports full stepSimulation prediction");
 });

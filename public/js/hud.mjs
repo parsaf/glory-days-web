@@ -447,14 +447,14 @@ export class TacticalHud {
       if (p.aircraftType === "heli") {
         const infCount = p.passengers.filter((u) => u === "infantry").length;
         const civCount = p.passengers.filter((u) => u === "civilian").length;
-        const total = p.passengers.length;
-        const cap = p.cabinCapacity;
+        const infCap = p.cabinCapacity ?? 8;
+        const civCap = p.civilianCapacity ?? 8;
 
         if (this.elCabinHudPill) {
           this.elCabinHudPill.style.display = "flex";
-          if (this.elHudParaCount) this.elHudParaCount.textContent = `${infCount} PARATROOPER${infCount === 1 ? "" : "S"}`;
-          if (this.elHudCivCount) this.elHudCivCount.textContent = `${civCount} CIVILIAN${civCount === 1 ? "" : "S"}`;
-          if (this.elHudCabinCap) this.elHudCabinCap.textContent = `(${total}/${cap})`;
+          if (this.elHudParaCount) this.elHudParaCount.textContent = `${infCount}/${infCap} PARATROOPERS`;
+          if (this.elHudCivCount) this.elHudCivCount.textContent = `${civCount}/${civCap} CIVILIANS`;
+          if (this.elHudCabinCap) this.elHudCabinCap.textContent = "";
         }
 
         if (this.elDeckRow4Label) {
@@ -462,14 +462,19 @@ export class TacticalHud {
         }
         if (this.elCabinPips) {
           let html = "";
-          for (let i = 0; i < cap; i++) {
-            const cls = i < infCount ? "pip troop on" : i < infCount + civCount ? "pip on" : "pip";
+          for (let i = 0; i < infCap; i++) {
+            const cls = i < infCount ? "pip troop on" : "pip";
+            html += `<div class="${cls}"></div>`;
+          }
+          html += `<span style="width:6px;display:inline-block;"></span>`;
+          for (let i = 0; i < civCap; i++) {
+            const cls = i < civCount ? "pip on" : "pip";
             html += `<div class="${cls}"></div>`;
           }
           this.elCabinPips.innerHTML = html;
         }
         const civTag = sw.civilianEarned ? "CIV ★" : `CIV ${Math.min(civRescued, civGoal)}/${civGoal}`;
-        this.elCabin.textContent = `ONBOARD: ${infCount} PARA • ${civCount} CIV (${total}/${cap}) • ${civTag}`;
+        this.elCabin.textContent = `ONBOARD: ${infCount}/${infCap} PARA • ${civCount}/${civCap} CIV • ${civTag}`;
       } else {
         if (this.elCabinHudPill) this.elCabinHudPill.style.display = "none";
         const req = p.raidRequiredShots || p.maxSecondary || 12;

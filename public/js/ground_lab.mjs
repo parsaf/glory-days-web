@@ -1252,6 +1252,9 @@ function stepLabSimulation() {
   if (state.winner) {
     combatMetrics.outcome = `${state.winner.toUpperCase()} VICTORY`;
     done = true;
+  } else if (selectedUnitId === "ambulance" && scene.civilians && combatMetrics.civiliansRescued > 0 && (state.offboardingCivilians || []).length === 0 && (!focal || focal.passengers.length === 0)) {
+    combatMetrics.outcome = `RESCUED (+$${combatMetrics.fundsEarned})`;
+    done = true;
   } else if (!alliedFocalAlive) {
     if (selectedUnitId === "infantry" && scene.neutralBunker && !anyNeutralBunker && combatMetrics.outcome === "ACTIVE") {
       combatMetrics.outcome = "BUNKER CAPTURED";
@@ -1261,9 +1264,6 @@ function stepLabSimulation() {
     done = true;
   } else if (hadThreats && !anyEnemyUnits && !anyEnemyBunker && !anyEnemyAir && !anyEnemyHq) {
     combatMetrics.outcome = "THREATS CLEARED";
-    done = true;
-  } else if (selectedUnitId === "ambulance" && scene.civilians && (state.civilians || []).length === 0 && focal && focal.passengers.length === 0 && combatMetrics.civiliansRescued > 0) {
-    combatMetrics.outcome = `RESCUED (+$${combatMetrics.fundsEarned})`;
     done = true;
   } else if (scene.neutralBunker && !anyNeutralBunker && !hadThreats) {
     combatMetrics.outcome = "BUNKER CAPTURED";

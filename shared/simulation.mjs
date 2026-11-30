@@ -16,7 +16,13 @@ import {
   BURST_RECHARGE_RATE,
   CAMERA_CONFIG,
   CEILING_Y,
+  CIVILIAN_GAME_HARD_CAP,
   CIVILIAN_KILL_PENALTY,
+  CIVILIAN_SPAWN_INITIAL_PER_SPOT,
+  CIVILIAN_SPAWN_INTERVALS,
+  CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS,
+  CIVILIAN_SPAWN_PER_SPOT_TOTAL,
+  CIVILIAN_SPAWN_X_POSITIONS,
   DEFAULT_BUNKER_CONFIG,
   DEFAULT_CAMERA_CONFIG,
   DEFAULT_GROUND_BEHAVIOR_CONFIG,
@@ -81,6 +87,186 @@ export function spawnCivilian(state, x, villageX = x) {
   };
   state.civilians.push(civ);
   return civ;
+}
+
+function getHeliInfantryCount(player) {
+  let count = 0;
+  for (const p of player?.passengers || []) {
+    if (p === "infantry") count += 1;
+  }
+  return count;
+}
+
+function getHeliCivilianCount(player) {
+  let count = 0;
+  for (const p of player?.passengers || []) {
+    if (p === "civilian") count += 1;
+  }
+  return count;
+}
+
+function getHeliInfantryCapacity(player) {
+  return Math.max(0, Math.floor(player?.cabinCapacity ?? AIRCRAFT_CONFIG.heli.cabinCapacity ?? 8));
+}
+
+function getHeliCivilianCapacity(player) {
+  return Math.max(0, Math.floor(player?.civilianCapacity ?? AIRCRAFT_CONFIG.heli.civilianCapacity ?? 8));
+}
+
+function isHeliLandedStationary(player) {
+  if (!player || player.aircraftType !== "heli") return false;
+  return (player.y ?? 0) <= 0.5
+    && Math.abs(player.vx ?? 0) <= 2
+    && Math.abs(player.vy ?? 0) <= 2
+    && (player.turnTimer || 0) <= 0;
+}
+
+function pickRandomCivilianSpawnX(excludeXs = []) {
+  const candidates = CIVILIAN_SPAWN_X_POSITIONS.filter((x) => !excludeXs.includes(x));
+  const pool = candidates.length > 0 ? candidates : CIVILIAN_SPAWN_X_POSITIONS;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function createCivilianSpawnSpot(state, x, initialSpawned = 0) {
+  if (!state.civilianSpawner) {
+    state.civilianSpawner = { activeSpots: [], totalSpawned: 0, nextSpotId: 1 };
+  }
+  const rate = Math.random() < 0.5 ? "slow" : "medium";
+  const intervalTicks = CIVILIAN_SPAWN_INTERVALS[rate];
+  return {
+    id: `civspot_${state.civilianSpawner.nextSpotId++}`,
+    x,
+    rate,
+    intervalTicks,
+    cooldownTicks: intervalTicks,
+    spawnedCount: initialSpawned,
+    maxSpawns: CIVILIAN_SPAWN_PER_SPOT_TOTAL
+  };
+}
+
+function initCivilianSpawner(state) {
+  state.civilianSpawner = { activeSpots: [], totalSpawned: 0, nextSpotId: 1 };
+  if (!state.includeCivilians) return;
+
+  const { minX, maxX } = getWorldBounds(state);
+  const preOffsets = [-60, -36, -12, 12, 36, 60];
+  for (let s = 0; s < CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS; s++) {
+    if (state.civilianSpawner.totalSpawned >= CIVILIAN_GAME_HARD_CAP) break;
+    const x = pickRandomCivilianSpawnX(state.civilianSpawner.activeSpots.map((spot) => spot.x));
+    const initialCount = Math.min(
+      CIVILIAN_SPAWN_INITIAL_PER_SPOT,
+      CIVILIAN_GAME_HARD_CAP - state.civilianSpawner.totalSpawned
+    );
+    const spot = createCivilianSpawnSpot(state, x, initialCount);
+    state.civilianSpawner.activeSpots.push(spot);
+    for (let i = 0; i < initialCount; i++) {
+      const offset = preOffsets[i % preOffsets.length];
+      const cx = clamp(x + offset, minX + 60, maxX - 60);
+      spawnCivilian(state, cx, x);
+      state.civilianSpawner.totalSpawned += 1;
+    }
+  }
+}
+
+function updateCivilianSpawner(state) {
+  if (!state.includeCivilians) return;
+  if (!state.civilianSpawner) {
+    state.civilianSpawner = { activeSpots: [], totalSpawned: 0, nextSpotId: 1 };
+  }
+  const spawner = state.civilianSpawner;
+  if (spawner.totalSpawned >= CIVILIAN_GAME_HARD_CAP) {
+    spawner.activeSpots = [];
+    return;
+  }
+
+  const { minX, maxX } = getWorldBounds(state);
+  for (let i = spawner.activeSpots.length - 1; i >= 0; i--) {
+    const spot = spawner.activeSpots[i];
+    spot.cooldownTicks -= 1;
+    if (spot.cooldownTicks <= 0 && spot.spawnedCount < spot.maxSpawns && spawner.totalSpawned < CIVILIAN_GAME_HARD_CAP) {
+      const cx = clamp(spot.x + (Math.random() * 130 - 65), minX + 60, maxX - 60);
+      spawnCivilian(state, cx, spot.x);
+      spot.spawnedCount += 1;
+      spawner.totalSpawned += 1;
+      spot.cooldownTicks = spot.intervalTicks;
+    }
+    if (spot.spawnedCount >= spot.maxSpawns) {
+      spawner.activeSpots.splice(i, 1);
+    }
+  }
+
+  if (spawner.totalSpawned >= CIVILIAN_GAME_HARD_CAP) {
+    spawner.activeSpots = [];
+    return;
+  }
+
+  while (spawner.activeSpots.length < CIVILIAN_SPAWN_MAX_ACTIVE_SPOTS) {
+    const x = pickRandomCivilianSpawnX(spawner.activeSpots.map((s) => s.x));
+    spawner.activeSpots.push(createCivilianSpawnSpot(state, x, 0));
+  }
+}
+
+function startCivilianOffboard(state, { team, sourceX, count, by, playerId = null, unitId = null }) {
+  if (!state.offboardingCivilians) state.offboardingCivilians = [];
+  if (!count || count <= 0) return null;
+  const batchId = `evac_${state.nextEntityId++}`;
+  const homeHqX = state.hqs?.[team]?.x ?? BASES[team].hqX;
+  const dirToHq = homeHqX >= sourceX ? 1 : -1;
+  const awayFromHq = -dirToHq;
+  for (let i = 0; i < count; i++) {
+    state.offboardingCivilians.push({
+      id: `offciv_${state.nextEntityId++}`,
+      x: sourceX + i * 14 * awayFromHq,
+      y: GROUND_Y,
+      vx: dirToHq * 72,
+      dir: dirToHq,
+      state: "run",
+      animPhase: (i * 0.7) % 4,
+      team,
+      targetX: homeHqX,
+      batchId,
+      batchTotal: count,
+      by,
+      playerId,
+      unitId
+    });
+  }
+  return batchId;
+}
+
+function updateOffboardingCivilians(state) {
+  if (!state.offboardingCivilians || state.offboardingCivilians.length === 0) return;
+  for (let i = state.offboardingCivilians.length - 1; i >= 0; i--) {
+    const c = state.offboardingCivilians[i];
+    c.animPhase += DT * 6;
+    const dx = c.targetX - c.x;
+    if (Math.abs(dx) > 45) {
+      c.dir = dx >= 0 ? 1 : -1;
+      c.vx = c.dir * 72;
+      c.x += c.vx * DT;
+    } else {
+      state.offboardingCivilians.splice(i, 1);
+      const batchRemaining = state.offboardingCivilians.some((other) => other.batchId === c.batchId);
+      if (!batchRemaining) {
+        const payout = calculateCivilianPayout(c.batchTotal);
+        state.teamFunds[c.team] += payout;
+        const tStats = ensureTeamStats(state, c.team);
+        tStats.civiliansRescued += c.batchTotal;
+        tStats.fundsEarned += payout;
+        state.events.push({
+          type: "civilians_rescued",
+          by: c.by,
+          ...(c.playerId ? { playerId: c.playerId } : {}),
+          ...(c.unitId ? { unitId: c.unitId } : {}),
+          team: c.team,
+          count: c.batchTotal,
+          payout,
+          tick: state.tick
+        });
+        checkCivilianSpecialUnlock(state, c.team);
+      }
+    }
+  }
 }
 
 function resolveUnitConfig(unitKeyOrId) {
@@ -410,6 +596,8 @@ export function createInitialState(opts = {}) {
     bunkers,
     units: [],
     civilians: [],
+    offboardingCivilians: [],
+    civilianSpawner: { activeSpots: [], totalSpawned: 0, nextSpotId: 1 },
     b52s: [],
     v2s: [],
     projectiles: [],
@@ -420,11 +608,7 @@ export function createInitialState(opts = {}) {
     nextEntityId: 1
   };
 
-  if (state.includeCivilians) {
-    for (const vx of VILLAGE_X_POSITIONS) {
-      spawnCivilian(state, vx, vx);
-    }
-  }
+  initCivilianSpawner(state);
 
   if (state.botsEnabled) {
     syncBotPlayers(state);
@@ -468,6 +652,7 @@ export function createPlayer(id, team = "allied", aircraftType = "heli", opts = 
     // Start Helicopter with 4 paratroopers loaded so E-drop is immediately testable
     passengers: aircraftType === "heli" ? ["infantry", "infantry", "infantry", "infantry"] : [],
     cabinCapacity: cfg.cabinCapacity,
+    civilianCapacity: cfg.civilianCapacity ?? 0,
     landedAtBase: true,
     inServiceZone: aircraftType === "heli",
     alive: true,
@@ -665,6 +850,7 @@ export function resetMatch(state, opts = {}) {
   }));
   state.units = [];
   state.civilians = [];
+  state.offboardingCivilians = [];
   state.b52s = [];
   state.v2s = [];
   state.projectiles = [];
@@ -674,11 +860,7 @@ export function resetMatch(state, opts = {}) {
 
   const includeCivilians = opts.includeCivilians !== undefined ? opts.includeCivilians : state.includeCivilians;
   state.includeCivilians = includeCivilians !== false;
-  if (state.includeCivilians) {
-    for (const vx of VILLAGE_X_POSITIONS) {
-      spawnCivilian(state, vx, vx);
-    }
-  }
+  initCivilianSpawner(state);
 
   for (const [id, existing] of Object.entries(state.players)) {
     if (existing.isBot) {
@@ -948,6 +1130,7 @@ export function spawnPlayerP47Test(state, playerId, mode = "air") {
   player.maxSecondary = cfg.maxSecondary;
   resetPlayerRaidAccuracy(player);
   player.cabinCapacity = cfg.cabinCapacity;
+  player.civilianCapacity = cfg.civilianCapacity ?? 0;
   player.passengers = [];
   player.alive = true;
   player.crashing = false;
@@ -1132,6 +1315,7 @@ export function spawnPlayerHeliTest(state, playerId, mode = "hover") {
   player.maxSecondary = cfg.maxSecondary;
   resetPlayerRaidAccuracy(player);
   player.cabinCapacity = cfg.cabinCapacity;
+  player.civilianCapacity = cfg.civilianCapacity ?? 8;
   player.passengers = [];
   player.alive = true;
   player.crashing = false;
@@ -1275,6 +1459,7 @@ export function swapPlayerAircraft(state, playerId, nextType = null) {
   player.maxSecondary = cfg.maxSecondary;
   resetPlayerRaidAccuracy(player);
   player.cabinCapacity = cfg.cabinCapacity;
+  player.civilianCapacity = cfg.civilianCapacity ?? 0;
   player.passengers = targetType === "heli" ? ["infantry", "infantry", "infantry", "infantry"] : [];
   player.vx = 0;
   player.vy = 0;
@@ -1339,6 +1524,8 @@ export function spawnGroundUnit(state, team, unitKeyOrId, customX = null, opts =
     passengers: [],
     cabinCapacity: cfg.cabinCapacity || 0,
     returningToBase: false,
+    offboarding: false,
+    offboardBatchId: null,
     repairedThisTick: false,
     autoPurchased: Boolean(opts.autoPurchased),
     lastDamagedByTeam: null,
@@ -1447,7 +1634,7 @@ export function handlePlayerRequisition(state, playerId, key, opts = {}) {
 }
 
 function pickupNearbyFriendlyInfantry(state, player, maxDist) {
-  if (player.passengers.length >= player.cabinCapacity) return false;
+  if (getHeliInfantryCount(player) >= getHeliInfantryCapacity(player)) return false;
   let bestKind = null;
   let bestIdx = -1;
   let bestDist = maxDist + 1;
@@ -1512,13 +1699,13 @@ function updateInfantryBoarding(state, resolvedInputs = {}) {
   for (const player of Object.values(state.players)) {
     if (!player.alive || player.crashing || player.aircraftType !== "heli") continue;
     if (player.y > maxAlt || Math.abs(player.vx) >= maxSpeed) continue;
-    if (player.passengers.length >= player.cabinCapacity) continue;
+    if (getHeliInfantryCount(player) >= getHeliInfantryCapacity(player)) continue;
 
     const inp = resolvedInputs[player.id] || {};
     if (!inp.down && !inp.utility) continue;
 
     const reach = inp.utility ? 58 : 52;
-    while (player.passengers.length < player.cabinCapacity && pickupNearbyFriendlyInfantry(state, player, reach)) {
+    while (getHeliInfantryCount(player) < getHeliInfantryCapacity(player) && pickupNearbyFriendlyInfantry(state, player, reach)) {
       // Board any friendly infantry in contact while holding Down or E
     }
   }
@@ -1532,11 +1719,11 @@ export function handlePlayerUtility(state, playerId) {
 
   // Low/Landed: pick up nearby friendly infantry, load at base garrison, or drop off infantry on ground
   if (player.y <= pickupMaxAlt) {
-    if (player.passengers.length < player.cabinCapacity && pickupNearbyFriendlyInfantry(state, player, 64)) {
+    if (getHeliInfantryCount(player) < getHeliInfantryCapacity(player) && pickupNearbyFriendlyInfantry(state, player, 64)) {
       return true;
     }
 
-    if (player.y <= 3 && isOnFriendlyPad(player) && player.passengers.length < player.cabinCapacity) {
+    if (player.y <= 3 && isOnFriendlyPad(player) && getHeliInfantryCount(player) < getHeliInfantryCapacity(player)) {
       if (!pickupNearbyFriendlyInfantry(state, player, 160)) {
         player.passengers.push("infantry");
         state.events.push({ type: "troop_loaded", playerId, count: player.passengers.length, tick: state.tick });
@@ -1544,7 +1731,7 @@ export function handlePlayerUtility(state, playerId) {
       return true;
     }
 
-    if (player.passengers.length < player.cabinCapacity && hasApproachingFriendlyInfantry(state, player, 200)) {
+    if (getHeliInfantryCount(player) < getHeliInfantryCapacity(player) && hasApproachingFriendlyInfantry(state, player, 200)) {
       return false;
     }
 
@@ -2799,76 +2986,83 @@ function updateGroundUnits(state) {
     if (u.kind === "ambulance") {
       const cfg = UNIT_CONFIG.ambulance;
       const effectiveSpeed = cfg.speed * speedMult;
-      const homeHqX = BASES[u.team].hqX;
-      if (u.passengers.length >= u.cabinCapacity || (u.passengers.length > 0 && state.civilians.length === 0)) {
-        u.returningToBase = true;
-      } else if (u.passengers.length === 0) {
-        u.returningToBase = false;
-      }
+      const homeHqX = state.hqs?.[u.team]?.x ?? BASES[u.team].hqX;
+      // Each team's ambulance always faces away from its base (both outbound and reversing)
+      u.dir = forwardDir;
 
       if (u.holdPosition) {
         u.vx = 0;
         continue;
       }
 
+      if (u.offboarding) {
+        u.vx = 0;
+        const stillOffboarding = (state.offboardingCivilians || []).some((c) => c.batchId === u.offboardBatchId);
+        if (!stillOffboarding) {
+          state.events.push({ type: "ambulance_retired", unitId: u.id, team: u.team, tick: state.tick });
+          state.units.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (!u.returningToBase) {
+        let farthestTargetX = null;
+        const activeSpots = state.civilianSpawner?.activeSpots || [];
+        if (activeSpots.length > 0) {
+          let maxDist = -Infinity;
+          for (const spot of activeSpots) {
+            const distFromBase = (spot.x - homeHqX) * forwardDir;
+            if (distFromBase > maxDist) {
+              maxDist = distFromBase;
+              farthestTargetX = spot.x + forwardDir * 65;
+            }
+          }
+        } else if (state.civilians.length > 0) {
+          let maxDist = -Infinity;
+          for (const c of state.civilians) {
+            const distFromBase = (c.x - homeHqX) * forwardDir;
+            if (distFromBase > maxDist) {
+              maxDist = distFromBase;
+              farthestTargetX = c.x;
+            }
+          }
+        }
+
+        if (
+          u.passengers.length >= u.cabinCapacity
+          || farthestTargetX === null
+          || (u.x - farthestTargetX) * forwardDir >= 0
+        ) {
+          u.returningToBase = true;
+        } else {
+          u.vx = forwardDir * effectiveSpeed;
+          u.x = clamp(u.x + u.vx * DT, minX + 60, maxX - 60);
+        }
+      }
+
       if (u.returningToBase) {
-        // Return rescued civilians strictly to Main Base HQ (drive right past intermediate friendly bunkers)
-        const homeHqX = state.hqs?.[u.team]?.x ?? BASES[u.team].hqX;
-        const dx = homeHqX - u.x;
-        if (Math.abs(dx) > 135) {
-          u.dir = dx >= 0 ? 1 : -1;
-          u.vx = u.dir * effectiveSpeed;
+        // Reverse back toward Main Base HQ while keeping orientation facing away from base
+        u.dir = forwardDir;
+        if ((u.x - homeHqX) * forwardDir > 135) {
+          u.vx = -forwardDir * effectiveSpeed;
           u.x = clamp(u.x + u.vx * DT, minX + 60, maxX - 60);
         } else {
           u.vx = 0;
           if (u.passengers.length > 0) {
             const count = u.passengers.length;
-            const payout = calculateCivilianPayout(count);
-            state.teamFunds[u.team] += payout;
-            const tStats = ensureTeamStats(state, u.team);
-            tStats.civiliansRescued += count;
-            tStats.fundsEarned += payout;
             u.passengers = [];
-            u.returningToBase = false;
-            state.events.push({
-              type: "civilians_rescued",
-              by: "ambulance",
-              unitId: u.id,
+            u.offboarding = true;
+            u.offboardBatchId = startCivilianOffboard(state, {
               team: u.team,
+              sourceX: u.x,
               count,
-              payout,
-              tick: state.tick
+              by: "ambulance",
+              unitId: u.id
             });
-            checkCivilianSpecialUnlock(state, u.team);
+          } else {
+            state.events.push({ type: "ambulance_retired", unitId: u.id, team: u.team, tick: state.tick });
+            state.units.splice(i, 1);
           }
-        }
-      } else if (state.civilians.length > 0) {
-        let nearest = state.civilians[0];
-        let bestDist = Math.abs(nearest.x - u.x);
-        for (const c of state.civilians) {
-          const d = Math.abs(c.x - u.x);
-          if (d < bestDist) {
-            bestDist = d;
-            nearest = c;
-          }
-        }
-        const dx = nearest.x - u.x;
-        if (Math.abs(dx) > 18) {
-          u.dir = dx >= 0 ? 1 : -1;
-          u.vx = u.dir * effectiveSpeed;
-          u.x = clamp(u.x + u.vx * DT, minX + 60, maxX - 60);
-        } else {
-          u.vx = 0;
-        }
-      } else {
-        // When idle with no civilians on map, stage back at Main Base HQ rather than waiting at bunkers
-        const dx = homeHqX - u.x;
-        if (Math.abs(dx) > 135) {
-          u.dir = dx >= 0 ? 1 : -1;
-          u.vx = u.dir * effectiveSpeed;
-          u.x = clamp(u.x + u.vx * DT, MIN_X + 60, MAX_X - 60);
-        } else {
-          u.vx = 0;
         }
       }
       continue;
@@ -3077,14 +3271,11 @@ function updateV2s(state, inputsByPlayer) {
 }
 
 function updateCivilians(state) {
-  if (state.includeCivilians && state.tick % 720 === 0 && state.civilians.length < 8) {
-    for (const vx of VILLAGE_X_POSITIONS) {
-      if (!state.civilians.some((c) => Math.abs(c.x - vx) < 160)) {
-        spawnCivilian(state, vx, vx);
-        break;
-      }
-    }
-  }
+  updateCivilianSpawner(state);
+
+  const heliCfg = AIRCRAFT_CONFIG.heli;
+  const heliAttract = Math.max(24, heliCfg.civAttractRadius ?? 400);
+  const heliAttractMaxAlt = Math.max(heliCfg.civAttractMaxAlt ?? 180, heliCfg.pickupMaxAlt ?? 12);
 
   for (let i = state.civilians.length - 1; i >= 0; i--) {
     const civ = state.civilians[i];
@@ -3092,14 +3283,10 @@ function updateCivilians(state) {
 
     let extractor = null;
     let bestDist = Infinity;
-    const heliCfg = AIRCRAFT_CONFIG.heli;
-    const heliAttract = Math.max(24, heliCfg.civAttractRadius ?? 180);
-    const heliMaxAlt = heliCfg.pickupMaxAlt ?? 15;
-    const heliMaxSpeed = heliCfg.pickupMaxSpeed ?? 95;
 
     for (const p of Object.values(state.players)) {
       if (!p.alive || p.crashing || p.aircraftType !== "heli") continue;
-      if (p.y > heliMaxAlt || Math.abs(p.vx) >= heliMaxSpeed || p.passengers.length >= p.cabinCapacity) continue;
+      if (p.y > heliAttractMaxAlt || getHeliCivilianCount(p) >= getHeliCivilianCapacity(p)) continue;
       const dist = Math.abs(p.x - civ.x);
       if (dist <= heliAttract && dist < bestDist) {
         bestDist = dist;
@@ -3108,7 +3295,7 @@ function updateCivilians(state) {
     }
 
     for (const u of state.units) {
-      if (u.hp <= 0 || u.kind !== "ambulance" || u.passengers.length >= u.cabinCapacity) continue;
+      if (u.hp <= 0 || u.kind !== "ambulance" || u.offboarding || u.passengers.length >= u.cabinCapacity) continue;
       const dist = Math.abs(u.x - civ.x);
       if (dist <= 180 && dist < bestDist) {
         bestDist = dist;
@@ -3117,6 +3304,28 @@ function updateCivilians(state) {
     }
 
     if (extractor) {
+      if (extractor.kind === "heli") {
+        const distX = Math.abs(civ.x - extractor.x);
+        if (distX <= 24 && isHeliLandedStationary(extractor.ref)) {
+          extractor.ref.passengers.push("civilian");
+          state.events.push({
+            type: "civilian_boarded",
+            civilianId: civ.id,
+            extractorId: extractor.id,
+            extractorKind: extractor.kind,
+            team: extractor.team,
+            tick: state.tick
+          });
+          state.civilians.splice(i, 1);
+          continue;
+        }
+        if (distX <= 16) {
+          civ.state = "wave";
+          civ.vx = 0;
+          continue;
+        }
+      }
+
       const wantDir = extractor.x >= civ.x ? 1 : -1;
       if (civ.state === "wave" || civ.dir !== wantDir) {
         civ.state = "turn";
@@ -3133,7 +3342,7 @@ function updateCivilians(state) {
         civ.x = clamp(civ.x + civ.vx * DT, minX + 60, maxX - 60);
       }
 
-      if (Math.abs(civ.x - extractor.x) <= 24) {
+      if (extractor.kind === "ambulance" && Math.abs(civ.x - extractor.x) <= 24) {
         extractor.ref.passengers.push("civilian");
         state.events.push({
           type: "civilian_boarded",
@@ -4564,7 +4773,7 @@ function selectOpportunisticBunker(state, bot, frontlineX, forwardDir) {
 }
 
 function selectOpportunisticCivilian(state, bot, frontlineX, forwardDir, enemyHqX, maxDist) {
-  if (bot.passengers.length >= bot.cabinCapacity) return null;
+  if (getHeliCivilianCount(bot) >= getHeliCivilianCapacity(bot)) return null;
 
   let best = null;
   let bestDist = Infinity;
@@ -4583,7 +4792,7 @@ function selectOpportunisticCivilian(state, bot, frontlineX, forwardDir, enemyHq
       (u) => u.team === bot.team
         && u.hp > 0
         && u.kind === "ambulance"
-        && (u.passengers?.length || 0) < (u.cabinCapacity || 6)
+        && (u.passengers?.length || 0) < (u.cabinCapacity || 8)
         && Math.abs(u.x - c.x) <= HELI_BOT_CONFIG.civAmbulanceClaimDist
     );
     if (ambClaimed) continue;
@@ -4612,10 +4821,16 @@ function flyHeliToBase(state, bot, inp, homeX, ai, front, forwardDir) {
         && Math.abs(enRouteCiv.x - homeX) <= Math.abs(bot.x - homeX) + 120;
       if (betweenBotAndHome) {
         const dxCiv = Math.abs(bot.x - enRouteCiv.x);
-        steerHeliTo(bot, inp, enRouteCiv.x, dxCiv <= 85 ? 8 : 90, {
-          deadzoneX: 24,
+        steerHeliTo(bot, inp, enRouteCiv.x, dxCiv <= 85 ? 0 : 90, {
+          deadzoneX: dxCiv <= 40 && bot.y <= 24 ? 40 : 24,
           keepFacing: dxCiv <= 35
         });
+        if (dxCiv <= 40 && bot.y <= 24) {
+          inp.left = false;
+          inp.right = false;
+          if (bot.vy < -70) inp.up = true;
+          else if (bot.vy > -35) inp.down = true;
+        }
         return;
       }
     }
@@ -4958,13 +5173,13 @@ function computeHeliBotInput(state, bot) {
       && bot.secondaryAmmo >= bot.maxSecondary;
 
     if (!canScramble && !readyToLaunch) {
-      if (infCount < 4 && bot.passengers.length < bot.cabinCapacity && state.tick % 15 === 0) {
+      if (infCount < 4 && infCount < getHeliInfantryCapacity(bot) && state.tick % 15 === 0) {
         handlePlayerUtility(state, bot.id);
       }
       return inp;
     }
 
-    if (!canScramble && infCount < 4 && bot.passengers.length < bot.cabinCapacity && state.tick % 15 === 0) {
+    if (!canScramble && infCount < 4 && infCount < getHeliInfantryCapacity(bot) && state.tick % 15 === 0) {
       handlePlayerUtility(state, bot.id);
       return inp;
     }
@@ -5024,7 +5239,7 @@ function computeHeliBotInput(state, bot) {
     && !airTarget
     && (civCount >= 2
       || (civCount >= 1 && !moreSafeCivs)
-      || (civCount >= 1 && bot.passengers.length >= bot.cabinCapacity));
+      || (civCount >= 1 && civCount >= getHeliCivilianCapacity(bot)));
 
   if (lowHp) {
     ai.rtbCommitted = true;
@@ -5098,10 +5313,16 @@ function computeHeliBotInput(state, bot) {
   } else if (!urgentGroundThreat && oppCiv && (Math.abs(oppCiv.x - bot.x) <= 750 || !groundTarget)) {
     ai.mode = "rescue";
     const distCiv = Math.abs(bot.x - oppCiv.x);
-    steerHeliTo(bot, inp, oppCiv.x, distCiv <= 85 ? 8 : 105, {
-      deadzoneX: 24,
+    steerHeliTo(bot, inp, oppCiv.x, distCiv <= 85 ? 0 : 105, {
+      deadzoneX: distCiv <= 40 && bot.y <= 24 ? 40 : 24,
       keepFacing: distCiv <= 45
     });
+    if (distCiv <= 40 && bot.y <= 24) {
+      inp.left = false;
+      inp.right = false;
+      if (bot.vy < -70) inp.up = true;
+      else if (bot.vy > -35) inp.down = true;
+    }
   } else if (groundTarget) {
     ai.mode = "ground_attack";
     if (ai.strafeTargetId !== groundTarget.id) {
@@ -5145,10 +5366,16 @@ function computeHeliBotInput(state, bot) {
   } else if (oppCiv) {
     ai.mode = "rescue";
     const distCiv = Math.abs(bot.x - oppCiv.x);
-    steerHeliTo(bot, inp, oppCiv.x, distCiv <= 85 ? 8 : 105, {
-      deadzoneX: 24,
+    steerHeliTo(bot, inp, oppCiv.x, distCiv <= 85 ? 0 : 105, {
+      deadzoneX: distCiv <= 40 && bot.y <= 24 ? 40 : 24,
       keepFacing: distCiv <= 45
     });
+    if (distCiv <= 40 && bot.y <= 24) {
+      inp.left = false;
+      inp.right = false;
+      if (bot.vy < -70) inp.up = true;
+      else if (bot.vy > -35) inp.down = true;
+    }
   } else {
     ai.mode = "patrol";
     const patrolX = clamp(front.frontlineX - forwardDir * 200, front.minX + 200, front.maxX - 200);
@@ -6081,6 +6308,14 @@ export function createNetworkSnapshot(state, eventsOverride = null) {
     targets: state.targets.map((t) => ({ ...t, x: r2(t.x), y: r2(t.y), vx: r2(t.vx), hp: r2(t.hp) })),
     paratroopers: state.paratroopers.map((p) => ({ ...p, x: r2(p.x), y: r2(p.y), vx: r2(p.vx), vy: r2(p.vy), hp: r2(p.hp) })),
     civilians: state.civilians.map((c) => ({ ...c, x: r2(c.x), y: r2(c.y), vx: r2(c.vx) })),
+    offboardingCivilians: (state.offboardingCivilians || []).map((c) => ({ ...c, x: r2(c.x), y: r2(c.y), vx: r2(c.vx) })),
+    civilianSpawner: state.civilianSpawner
+      ? {
+          activeSpots: (state.civilianSpawner.activeSpots || []).map((s) => ({ ...s })),
+          totalSpawned: state.civilianSpawner.totalSpawned || 0,
+          nextSpotId: state.civilianSpawner.nextSpotId || 1
+        }
+      : { activeSpots: [], totalSpawned: 0, nextSpotId: 1 },
     b52s: state.b52s.map((b) => ({ ...b, x: r2(b.x), y: r2(b.y), vx: r2(b.vx), hp: r2(b.hp) })),
     v2s: state.v2s.map((v) => ({ ...v, x: r2(v.x), y: r2(v.y), vx: r2(v.vx), vy: r2(v.vy), speed: r2(v.speed), pitch: r2(v.pitch), hp: r2(v.hp) })),
     projectiles: state.projectiles.map((pr) => ({ ...pr, x: r2(pr.x), y: r2(pr.y), vx: r2(pr.vx), vy: r2(pr.vy) })),
@@ -6270,24 +6505,16 @@ export function stepSimulation(state, inputsByPlayer = {}) {
         }
       }
 
-      const civCount = player.passengers.filter((p) => p === "civilian").length;
+      const civCount = getHeliCivilianCount(player);
       if (civCount > 0) {
         player.passengers = player.passengers.filter((p) => p !== "civilian");
-        const payout = calculateCivilianPayout(civCount);
-        state.teamFunds[player.team] += payout;
-        const tStats = ensureTeamStats(state, player.team);
-        tStats.civiliansRescued += civCount;
-        tStats.fundsEarned += payout;
-        state.events.push({
-          type: "civilians_rescued",
-          by: "heli",
-          playerId: player.id,
+        startCivilianOffboard(state, {
           team: player.team,
+          sourceX: player.x,
           count: civCount,
-          payout,
-          tick: state.tick
+          by: "heli",
+          playerId: player.id
         });
-        checkCivilianSpecialUnlock(state, player.team);
       }
     } else {
       player.resupplyTicks = 0;
@@ -6319,8 +6546,9 @@ export function stepSimulation(state, inputsByPlayer = {}) {
   // 4. Update Projectiles (straight-line fuel tracking, gravity & hit detection)
   updateProjectiles(state);
 
-  // 5. Update Stranded Civilians & Helicopter/Ambulance Boarding
+  // 5. Update Stranded Civilians, Base Offboarding & Helicopter/Ambulance Boarding
   updateCivilians(state);
+  updateOffboardingCivilians(state);
   updateInfantryBoarding(state, resolvedInputs);
 
   // 7. Update Paratroopers (Descent -> Chute Collapse -> March to nearest Bunker)

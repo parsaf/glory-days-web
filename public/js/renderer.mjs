@@ -508,7 +508,7 @@ export class SpriteBattlefieldRenderer {
       }
     }
 
-    // 4b. Stranded Civilians
+    // 4b. Stranded Civilians & Base Offboarding Civilians
     for (const civ of state.civilians || []) {
       let key = Math.floor(civ.animPhase) % 2 === 0 ? "civ_wave_1" : "civ_wave_2";
       let targetH = RENDER_HEIGHTS.civilianFlare;
@@ -521,6 +521,11 @@ export class SpriteBattlefieldRenderer {
         targetH = RENDER_HEIGHTS.civilian;
       }
       this.drawSprite(key, civ.x, civ.y || 0, targetH, { team: "allied", flipX: civ.dir < 0 }, w, groundScreenY);
+    }
+
+    for (const civ of state.offboardingCivilians || []) {
+      const frame = (Math.floor((civ.animPhase || 0) * 1.6) % 3) + 1;
+      this.drawSprite(`civ_run_${frame}`, civ.x, civ.y || 0, RENDER_HEIGHTS.civilian, { team: "allied", flipX: civ.dir < 0 }, w, groundScreenY);
     }
 
     // 5. Practice Ground Targets & RTS Ground Units
